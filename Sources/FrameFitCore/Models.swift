@@ -1,0 +1,431 @@
+import Foundation
+
+/// sRGB 8-bit color used for borders and gallery mats.
+public struct BorderColor: Sendable, Codable, Equatable, Hashable {
+    public var red: UInt8
+    public var green: UInt8
+    public var blue: UInt8
+
+    public init(red: UInt8, green: UInt8, blue: UInt8) {
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    public static let pureWhite = BorderColor(red: 255, green: 255, blue: 255)
+    public static let galleryWhite = BorderColor(red: 248, green: 247, blue: 244)
+    public static let pureBlack = BorderColor(red: 0, green: 0, blue: 0)
+    public static let darkCharcoal = BorderColor(red: 18, green: 18, blue: 20)
+
+    public var hexString: String {
+        String(format: "#%02X%02X%02X", red, green, blue)
+    }
+
+    /// Parses named presets ("white", "black", "cream", "charcoal") or hex strings ("#FFFFFF", "FFF", "1A1A1A").
+    public init?(parsing string: String) {
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch trimmed {
+        case "white":
+            self = .pureWhite
+            return
+        case "cream", "gallery", "offwhite", "off-white":
+            self = .galleryWhite
+            return
+        case "black":
+            self = .pureBlack
+            return
+        case "charcoal", "dark":
+            self = .darkCharcoal
+            return
+        default:
+            break
+        }
+
+        let hex = trimmed.hasPrefix("#") ? String(trimmed.dropFirst()) : trimmed
+        if hex.count == 3 {
+            let chars = Array(hex)
+            let expanded = "\(chars[0])\(chars[0])\(chars[1])\(chars[1])\(chars[2])\(chars[2])"
+            guard let value = UInt32(expanded, radix: 16) else { return nil }
+            self.red = UInt8((value >> 16) & 0xFF)
+            self.green = UInt8((value >> 8) & 0xFF)
+            self.blue = UInt8(value & 0xFF)
+            return
+        }
+
+        guard hex.count == 6, let value = UInt32(hex, radix: 16) else {
+            return nil
+        }
+        self.red = UInt8((value >> 16) & 0xFF)
+        self.green = UInt8((value >> 8) & 0xFF)
+        self.blue = UInt8(value & 0xFF)
+    }
+}
+
+/// Defines how source images are fitted and bordered onto the target canvas.
+public enum FitMode: Sendable, Codable, Equatable, Hashable {
+    /// Resizes to `targetWidth` and preserves the original aspect ratio when inside `[minAspect, maxAspect]`.
+    /// Only adds aspect-ratio padding when an image is taller than `minAspect` or wider than `maxAspect`.
+    case smartFit(targetWidth: Int, minAspect: Double, maxAspect: Double)
+
+    /// Fits every image uncropped inside a uniform `width x height` canvas with borders where needed.
+    /// Ideal for carousels, grids, and 9:16 Stories / TikTok.
+    case uniformCanvas(width: Int, height: Int)
+
+    /// Resizes the longest edge to `pixels` without forcing an aspect ratio.
+    /// Ideal for Reddit and general high-res web sharing.
+    case maxLongEdge(pixels: Int)
+}
+
+/// Output encoding format and chroma subsampling mode.
+public enum OutputFormat: String, Sendable, Codable, CaseIterable, Identifiable, Hashable {
+    /// JPEG with 4:4:4 full chroma resolution (zero chroma subsampling blur, matching Lightroom's 4:4:4 export).
+    case jpegFullChroma = "jpeg-444"
+    /// Standard 4:2:0 JPEG using the configured quality slider for smaller file sizes.
+    case jpegBalanced = "jpeg"
+    /// Lossless sRGB PNG for zero extra generation loss before platform upload.
+    case pngLossless = "png"
+
+    public var id: String { rawValue }
+
+    public var fileExtension: String {
+        switch self {
+        case .jpegFullChroma, .jpegBalanced: return "jpg"
+        case .pngLossless: return "png"
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .jpegFullChroma: return "JPEG · 4:4:4 Full Chroma (Sharpest)"
+        case .jpegBalanced: return "JPEG · Custom Quality (Smaller)"
+        case .pngLossless: return "PNG · Lossless"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .jpegFullChroma: return "JPEG 4:4:4"
+        case .jpegBalanced: return "JPEG 4:2:0"
+        case .pngLossless: return "PNG Lossless"
+        }
+    }
+
+    public static func parse(_ string: String) -> OutputFormat? {
+        switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "jpeg-444", "jpg-444", "444", "full-chroma", "max":
+            return .jpegFullChroma
+        case "jpeg", "jpg", "jpeg-420", "420", "balanced":
+            return .jpegBalanced
+        case "png", "lossless":
+            return .pngLossless
+        default:
+            return nil
+        }
+    }
+}
+
+/// Output sharpening profile applied to luminance after downscaling.
+/// Uses dual-frequency micro-acutance with smooth noise masking and asymmetric bright-halo suppression.
+public enum SharpeningLevel: Sendable, Codable, Equatable, Hashable {
+    case off
+    case subtle
+    case medium
+    case crisp
+    case custom(amount: Double, radius: Double, threshold: Double)
+
+    public struct Parameters: Sendable, Equatable {
+        public let amount: Double
+        public let radius: Double
+        public let threshold: Double
+        /// Subtle secondary clarity weight (fraction of `amount`) for micro-contrast depth.
+        public let clarityRatio: Double
+        /// Bright-halo suppression multiplier (< 1.0 prevents white ringing outlines while keeping crisp dark edges).
+        public let positiveHaloFactor: Double
+
+        public init(
+            amount: Double,
+            radius: Double,
+            threshold: Double,
+            clarityRatio: Double = 0.16,
+            positiveHaloFactor: Double = 0.78
+        ) {
+            self.amount = amount
+            self.radius = radius
+            self.threshold = threshold
+            self.clarityRatio = clarityRatio
+            self.positiveHaloFactor = positiveHaloFactor
+        }
+    }
+
+    public var parameters: Parameters? {
+        switch self {
+        case .off:
+            return nil
+        case .subtle:
+            // Light screen sharpening (gentle micro-acutance)
+            return Parameters(amount: 0.45, radius: 0.48, threshold: 0.008, clarityRatio: 0.12, positiveHaloFactor: 0.80)
+        case .medium:
+            // Standard screen sharpening (calibrated to match Lightroom "Sharpen for Screen: Standard")
+            return Parameters(amount: 0.85, radius: 0.52, threshold: 0.006, clarityRatio: 0.16, positiveHaloFactor: 0.78)
+        case .crisp:
+            // High screen sharpening (matches Lightroom "Sharpen for Screen: High" with halo control)
+            return Parameters(amount: 1.25, radius: 0.58, threshold: 0.005, clarityRatio: 0.18, positiveHaloFactor: 0.75)
+        case let .custom(amount, radius, threshold):
+            guard amount > 0.001, radius > 0.05 else { return nil }
+            return Parameters(
+                amount: min(max(amount, 0.0), 2.5),
+                radius: min(max(radius, 0.25), 3.0),
+                threshold: min(max(threshold, 0.0), 0.1),
+                clarityRatio: 0.15,
+                positiveHaloFactor: 0.78
+            )
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .subtle: return "Low"
+        case .medium: return "Standard"
+        case .crisp: return "High"
+        case .custom: return "Custom"
+        }
+    }
+
+    public static func parse(_ string: String) -> SharpeningLevel? {
+        switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "off", "none", "0":
+            return .off
+        case "subtle", "low":
+            return .subtle
+        case "medium", "med", "standard", "std":
+            return .medium
+        case "crisp", "high", "strong":
+            return .crisp
+        default:
+            if let amount = Double(string) {
+                return amount <= 0 ? .off : .custom(amount: amount, radius: 0.52, threshold: 0.006)
+            }
+            return nil
+        }
+    }
+}
+
+/// Controls which EXIF/IPTC/GPS metadata is preserved on exported files.
+public enum MetadataPolicy: String, Sendable, Codable, CaseIterable, Identifiable {
+    case stripPrivateKeepCopyright = "keep-copyright"
+    case stripAll = "strip-all"
+    case preserveAll = "preserve-all"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .stripPrivateKeepCopyright:
+            return "Strip GPS & Camera EXIF (Keep Copyright)"
+        case .stripAll:
+            return "Strip All Metadata"
+        case .preserveAll:
+            return "Preserve All EXIF/IPTC"
+        }
+    }
+}
+
+/// Complete configuration for an export run.
+public struct ExportConfig: Sendable, Codable, Equatable {
+    public var fitMode: FitMode
+    public var subfolderName: String
+    public var borderColor: BorderColor
+    /// Optional aesthetic gallery border around the photo, expressed as a fraction of the short edge (0.0 to 0.25).
+    public var galleryMarginPercent: Double
+    /// Output encoding format & chroma subsampling mode. Default is 4:4:4 full-chroma JPEG.
+    public var outputFormat: OutputFormat
+    /// JPEG compression quality (0.50 to 1.00) used when `outputFormat == .jpegBalanced`.
+    public var jpegQuality: Double
+    public var sharpening: SharpeningLevel
+    public var metadataPolicy: MetadataPolicy
+    /// Optional copyright text written to TIFF/IPTC when metadata policy keeps copyright.
+    public var copyrightOverride: String?
+    public var allowUpscaling: Bool
+    public var skipExisting: Bool
+    /// When false (default), processes JPEG files (.jpg, .jpeg). When true, also accepts PNG, TIFF, and HEIC.
+    public var includeAllImageFormats: Bool
+    /// Convert output to sRGB IEC61966-2.1 ICC color space (strongly recommended for social platforms).
+    public var convertToSRGB: Bool
+
+    public init(
+        fitMode: FitMode,
+        subfolderName: String = "instagram",
+        borderColor: BorderColor = .pureWhite,
+        galleryMarginPercent: Double = 0.0,
+        outputFormat: OutputFormat = .jpegFullChroma,
+        jpegQuality: Double = 0.92,
+        sharpening: SharpeningLevel = .medium,
+        metadataPolicy: MetadataPolicy = .stripPrivateKeepCopyright,
+        copyrightOverride: String? = nil,
+        allowUpscaling: Bool = false,
+        skipExisting: Bool = false,
+        includeAllImageFormats: Bool = false,
+        convertToSRGB: Bool = true
+    ) {
+        self.fitMode = fitMode
+        self.subfolderName = subfolderName
+        self.borderColor = borderColor
+        self.galleryMarginPercent = min(max(galleryMarginPercent, 0.0), 0.25)
+        self.outputFormat = outputFormat
+        self.jpegQuality = min(max(jpegQuality, 0.50), 1.0)
+        self.sharpening = sharpening
+        self.metadataPolicy = metadataPolicy
+        self.copyrightOverride = copyrightOverride
+        self.allowUpscaling = allowUpscaling
+        self.skipExisting = skipExisting
+        self.includeAllImageFormats = includeAllImageFormats
+        self.convertToSRGB = convertToSRGB
+    }
+
+    public static func from(preset: PlatformPreset) -> ExportConfig {
+        ExportConfig(
+            fitMode: preset.fitMode,
+            subfolderName: preset.defaultSubfolder,
+            borderColor: .pureWhite,
+            galleryMarginPercent: preset.defaultMarginPercent,
+            outputFormat: .jpegFullChroma,
+            jpegQuality: preset.recommendedQuality,
+            sharpening: .medium,
+            metadataPolicy: .stripPrivateKeepCopyright,
+            copyrightOverride: nil,
+            allowUpscaling: false,
+            skipExisting: false,
+            includeAllImageFormats: false,
+            convertToSRGB: true
+        )
+    }
+}
+
+/// Computed pixel geometry for resizing and compositing a single image.
+public struct LayoutPlan: Sendable, Equatable {
+    public let sourceWidth: Int
+    public let sourceHeight: Int
+    public let canvasWidth: Int
+    public let canvasHeight: Int
+    public let imageWidth: Int
+    public let imageHeight: Int
+    public let offsetX: Int
+    public let offsetY: Int
+    public let paddedForAspectRatio: Bool
+
+    public var hasBorders: Bool {
+        canvasWidth > imageWidth || canvasHeight > imageHeight
+    }
+
+    public var topBorder: Int { offsetY }
+    public var bottomBorder: Int { max(0, canvasHeight - imageHeight - offsetY) }
+    public var leftBorder: Int { offsetX }
+    public var rightBorder: Int { max(0, canvasWidth - imageWidth - offsetX) }
+
+    public var sourceAspectRatio: Double {
+        Double(sourceWidth) / Double(max(1, sourceHeight))
+    }
+
+    public var canvasAspectRatio: Double {
+        Double(canvasWidth) / Double(max(1, canvasHeight))
+    }
+}
+
+/// Outcome of processing a single file.
+public struct ImageProcessResult: Sendable {
+    public let sourceURL: URL
+    public let outputURL: URL
+    public let layout: LayoutPlan
+    public let sourceFileSize: Int64
+    public let outputFileSize: Int64
+    public let durationSeconds: Double
+    public let skipped: Bool
+
+    public init(
+        sourceURL: URL,
+        outputURL: URL,
+        layout: LayoutPlan,
+        sourceFileSize: Int64,
+        outputFileSize: Int64,
+        durationSeconds: Double,
+        skipped: Bool
+    ) {
+        self.sourceURL = sourceURL
+        self.outputURL = outputURL
+        self.layout = layout
+        self.sourceFileSize = sourceFileSize
+        self.outputFileSize = outputFileSize
+        self.durationSeconds = durationSeconds
+        self.skipped = skipped
+    }
+}
+
+/// Failure record for an individual file during batch processing.
+public struct ImageProcessFailure: Sendable {
+    public let sourceURL: URL
+    public let errorDescription: String
+
+    public init(sourceURL: URL, errorDescription: String) {
+        self.sourceURL = sourceURL
+        self.errorDescription = errorDescription
+    }
+}
+
+/// Aggregate result for a folder batch export.
+public struct BatchSummary: Sendable {
+    public let inputFolder: URL
+    public let outputFolder: URL
+    public let results: [ImageProcessResult]
+    public let failures: [ImageProcessFailure]
+    public let totalDurationSeconds: Double
+
+    public var processedCount: Int { results.filter { !$0.skipped }.count }
+    public var skippedCount: Int { results.filter(\.skipped).count }
+    public var failedCount: Int { failures.count }
+    public var borderedCount: Int { results.filter { !$0.skipped && $0.layout.hasBorders }.count }
+}
+
+/// Progress update emitted as files complete during a batch run.
+public struct BatchProgress: Sendable {
+    public let completed: Int
+    public let total: Int
+    public let currentFileName: String
+    public let latestResult: ImageProcessResult?
+    public let latestFailure: ImageProcessFailure?
+}
+
+public enum FrameFitError: Error, LocalizedError, Sendable {
+    case unreadableImage(URL)
+    case invalidDimensions(Int, Int)
+    case colorSpaceUnavailable
+    case bufferAllocationFailed
+    case vImageError(Int, String)
+    case destinationCreationFailed(URL)
+    case imageEncodeFailed(URL)
+    case inputFolderNotFound(URL)
+    case noMatchingImagesFound(URL)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unreadableImage(let url):
+            return "Could not decode image: \(url.lastPathComponent)"
+        case let .invalidDimensions(w, h):
+            return "Invalid image dimensions: \(w)x\(h)"
+        case .colorSpaceUnavailable:
+            return "Required sRGB / Linear sRGB color space is unavailable"
+        case .bufferAllocationFailed:
+            return "Failed to allocate image processing buffer"
+        case let .vImageError(code, step):
+            return "Accelerate vImage error (\(code)) during \(step)"
+        case .destinationCreationFailed(let url):
+            return "Failed to create output file at \(url.path)"
+        case .imageEncodeFailed(let url):
+            return "Failed to finalize encoding for \(url.lastPathComponent)"
+        case .inputFolderNotFound(let url):
+            return "Folder does not exist or is not a directory: \(url.path)"
+        case .noMatchingImagesFound(let url):
+            return "No matching JPEG images found in \(url.path)"
+        }
+    }
+}

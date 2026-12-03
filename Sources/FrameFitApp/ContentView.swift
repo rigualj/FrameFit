@@ -1,0 +1,597 @@
+import FrameFitCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct ContentView: View {
+    @Bindable var viewModel: AppViewModel
+
+    private let colorSwatches: [(label: String, color: BorderColor)] = [
+        ("White", .pureWhite),
+        ("Gallery", .galleryWhite),
+        ("Charcoal", .darkCharcoal),
+        ("Black", .pureBlack)
+    ]
+
+    var body: some View {
+        HSplitView {
+            sidebarControls
+                .frame(minWidth: 310, idealWidth: 335, maxWidth: 380)
+
+            mainPreviewStage
+                .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: 880, minHeight: 620)
+        .onDrop(of: [UTType.fileURL], isTargeted: $viewModel.isDropTargeted) { providers in
+            handleDrop(providers: providers)
+        }
+        .overlay {
+            if viewModel.isDropTargeted {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
+                    .background(Color.accentColor.opacity(0.08))
+                    .padding(10)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    // MARK: - Sidebar Controls
+
+    private var sidebarControls: some View {
+        VStack(spacing: 0) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    sourceFolderSection
+                    Divider()
+                    presetSection
+                    Divider()
+                    framingSection
+                    Divider()
+                    qualityAndMetadataSection
+                }
+                .padding(16)
+            }
+
+            Divider()
+            exportFooter
+                .padding(14)
+                .background(.ultraThinMaterial)
+        }
+    }
+
+    private var sourceFolderSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Source Folder", systemImage: "folder")
+                .font(.headline)
+
+            if let folder = viewModel.inputFolder {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(folder.lastPathComponent)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Spacer()
+                        Text("\(viewModel.photos.count) photos")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Text("Output → ./\(viewModel.subfolderName.isEmpty ? "instagram" : viewModel.subfolderName)/")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+
+                HStack(spacing: 8) {
+                    Button("Change Folder…") {
+                        viewModel.openFolderPicker()
+                    }
+                    .controlSize(.small)
+
+                    Button("Reload") {
+                        viewModel.loadFolder(folder)
+                    }
+                    .controlSize(.small)
+                }
+            } else {
+                Button {
+                    viewModel.openFolderPicker()
+                } label: {
+                    HStack {
+                        Image(systemName: "folder.badge.plus")
+                        Text("Choose Photo Folder…")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .controlSize(.large)
+            }
+        }
+    }
+
+    private var presetSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Platform Preset", systemImage: "aspectratio")
+                .font(.headline)
+
+            Picker("Preset", selection: $viewModel.selectedPreset) {
+                ForEach(PlatformCategory.allCases) { category in
+                    Section(category.rawValue) {
+                        ForEach(PlatformPreset.builtIn.filter { $0.category == category }) { preset in
+                            Text(preset.name).tag(preset)
+                        }
+                    }
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text(viewModel.selectedPreset.dimensionsSummary)
+                    .font(.caption.weight(.semibold))
+                Text(viewModel.selectedPreset.subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+
+            HStack {
+                Text("Subfolder")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                TextField("instagram", text: $viewModel.subfolderName)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.subheadline.monospaced())
+                if viewModel.subfolderName != viewModel.selectedPreset.defaultSubfolder {
+                    Button {
+                        viewModel.resetSubfolderToPresetDefault()
+                    } label: {
+                        Image(systemName: "arrow.uturn.backward")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Reset to preset default subfolder")
+                }
+            }
+        }
+    }
+
+    private var framingSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Borders & Framing", systemImage: "rectangle.inset.filled")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Border Color")
+                        .font(.subheadline)
+                    Spacer()
+                    Text(viewModel.borderColor.hexString)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 8) {
+                    ForEach(colorSwatches, id: \.label) { swatch in
+                        let selected = viewModel.borderColor == swatch.color
+                        Button {
+                            viewModel.borderColor = swatch.color
+                        } label: {
+                            VStack(spacing: 3) {
+                                Circle()
+                                    .fill(Color(
+                                        red: Double(swatch.color.red) / 255.0,
+                                        green: Double(swatch.color.green) / 255.0,
+                                        blue: Double(swatch.color.blue) / 255.0
+                                    ))
+                                    .frame(width: 24, height: 24)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(
+                                                selected ? Color.accentColor : Color.primary.opacity(0.25),
+                                                lineWidth: selected ? 2.5 : 1
+                                            )
+                                    )
+                                Text(swatch.label)
+                                    .font(.caption2)
+                                    .foregroundStyle(selected ? .primary : .secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    Spacer()
+
+                    ColorPicker("", selection: $viewModel.swiftUIBorderColor, supportsOpacity: false)
+                        .labelsHidden()
+                        .help("Pick any custom border color")
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Gallery Margin")
+                        .font(.subheadline)
+                    Spacer()
+                    Text(viewModel.galleryMarginPercent == 0
+                         ? "None"
+                         : String(format: "%.1f%%", viewModel.galleryMarginPercent))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $viewModel.galleryMarginPercent, in: 0...15, step: 0.5)
+                Text("Optional even gallery mat around every photo, even when aspect ratio matches.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var qualityAndMetadataSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("Image Quality & Metadata", systemImage: "camera.aperture")
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Output Sharpening (Screen Luminance)")
+                    .font(.subheadline)
+                Picker("Sharpening", selection: $viewModel.sharpening) {
+                    Text("Off").tag(SharpeningLevel.off)
+                    Text("Low").tag(SharpeningLevel.subtle)
+                    Text("Standard").tag(SharpeningLevel.medium)
+                    Text("High").tag(SharpeningLevel.crisp)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                Text("Dual-frequency luminance acutance with sky protection & halo suppression.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Output Format & Chroma")
+                    .font(.subheadline)
+                Picker("Output Format", selection: $viewModel.outputFormat) {
+                    ForEach(OutputFormat.allCases) { format in
+                        Text(format.displayName).tag(format)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+
+                if viewModel.outputFormat == .jpegFullChroma {
+                    Text("Full 4:4:4 chroma avoids color edge softening (matches Lightroom 4:4:4 export).")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } else if viewModel.outputFormat == .jpegBalanced {
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack {
+                            Text("JPEG Quality (4:2:0)")
+                                .font(.caption)
+                            Spacer()
+                            Text("\(Int(round(viewModel.jpegQuality * 100)))%")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Slider(value: $viewModel.jpegQuality, in: 0.75...0.99, step: 0.01)
+                    }
+                } else {
+                    Text("Lossless sRGB PNG for zero extra generation loss before uploading.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Toggle("Convert to sRGB ICC Profile", isOn: $viewModel.convertToSRGB)
+                .font(.subheadline)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Metadata Policy")
+                    .font(.subheadline)
+                Picker("Metadata", selection: $viewModel.metadataPolicy) {
+                    ForEach(MetadataPolicy.allCases) { policy in
+                        Text(policy.displayName).tag(policy)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+
+                if viewModel.metadataPolicy != .stripAll {
+                    TextField("Optional copyright override (e.g. © 2026 Your Name)", text: $viewModel.copyrightOverride)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption)
+                }
+            }
+
+            DisclosureGroup("Advanced Options") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Toggle("Skip already exported files", isOn: $viewModel.skipExisting)
+                    Toggle("Allow upscaling small photos", isOn: $viewModel.allowUpscaling)
+                    Toggle("Include PNG, TIFF, and HEIC files", isOn: $viewModel.includeAllImageFormats)
+                }
+                .font(.caption)
+                .padding(.top, 6)
+            }
+            .font(.subheadline)
+        }
+    }
+
+    private var exportFooter: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if viewModel.isExporting {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Exporting \(viewModel.exportCompleted)/\(viewModel.exportTotal)")
+                            .font(.subheadline.weight(.medium).monospacedDigit())
+                        Spacer()
+                        Button("Cancel") {
+                            viewModel.cancelExport()
+                        }
+                        .controlSize(.small)
+                    }
+                    ProgressView(
+                        value: Double(viewModel.exportCompleted),
+                        total: Double(max(1, viewModel.exportTotal))
+                    )
+                    Text(viewModel.currentExportFile)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            } else {
+                Button {
+                    viewModel.startExport()
+                } label: {
+                    HStack {
+                        Image(systemName: "square.and.arrow.down.on.square")
+                        Text(viewModel.photos.isEmpty
+                             ? "Export Photos"
+                             : "Export \(viewModel.photos.count) Photo\(viewModel.photos.count == 1 ? "" : "s")")
+                    }
+                    .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+                .disabled(viewModel.photos.isEmpty)
+            }
+
+            if let summary = viewModel.lastSummary {
+                HStack(spacing: 8) {
+                    Image(systemName: summary.failedCount == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(summary.failedCount == 0 ? .green : .orange)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(String(
+                            format: "Exported %d photo%@ in %.2fs",
+                            summary.processedCount,
+                            summary.processedCount == 1 ? "" : "s",
+                            summary.totalDurationSeconds
+                        ))
+                        .font(.caption.weight(.medium))
+                        Text("\(summary.borderedCount) bordered · \(summary.outputFolder.lastPathComponent)/")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Reveal") {
+                        viewModel.revealOutputInFinder()
+                    }
+                    .controlSize(.small)
+                }
+                .padding(8)
+                .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            if let error = viewModel.errorMessage {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(3)
+            }
+        }
+    }
+
+    // MARK: - Main Darkroom Stage
+
+    private var mainPreviewStage: some View {
+        VStack(spacing: 0) {
+            if viewModel.photos.isEmpty {
+                emptyDropStage
+            } else {
+                previewTopBar
+                Divider()
+                darkroomCanvas
+                Divider()
+                filmstripBar
+            }
+        }
+        .background(Color(nsColor: NSColor(calibratedWhite: 0.11, alpha: 1.0)))
+    }
+
+    private var emptyDropStage: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "photo.stack")
+                .font(.system(size: 52, weight: .light))
+                .foregroundStyle(.secondary)
+
+            Text("Drop a Folder of JPEGs Here")
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(.white)
+
+            Text("FrameFit resizes full-resolution photos in linear light with Lanczos5 resampling,\naccurate sRGB color management, and clean platform borders.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 460)
+
+            Button {
+                viewModel.openFolderPicker()
+            } label: {
+                Label("Choose Photo Folder…", systemImage: "folder")
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(32)
+    }
+
+    private var previewTopBar: some View {
+        HStack(spacing: 12) {
+            if let photo = viewModel.selectedPhoto {
+                Text(photo.name)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+            }
+
+            if let layout = viewModel.previewLayout {
+                HStack(spacing: 6) {
+                    Text("\(layout.sourceWidth)×\(layout.sourceHeight)")
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "arrow.right")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text("\(layout.canvasWidth)×\(layout.canvasHeight)")
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                }
+                .font(.caption.monospacedDigit())
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.white.opacity(0.08), in: Capsule())
+
+                if layout.hasBorders {
+                    Text("Bordered · Photo \(layout.imageWidth)×\(layout.imageHeight)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.orange.opacity(0.14), in: Capsule())
+                } else {
+                    Text("Native Fit")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.green.opacity(0.14), in: Capsule())
+                }
+            }
+
+            Spacer()
+
+            if viewModel.isRenderingPreview {
+                ProgressView()
+                    .controlSize(.small)
+            }
+
+            Text("Linear Lanczos5 · \(viewModel.convertToSRGB ? "sRGB" : "Source ICC") · \(viewModel.outputFormat.shortLabel)")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .background(Color(nsColor: NSColor(calibratedWhite: 0.14, alpha: 1.0)))
+    }
+
+    private var darkroomCanvas: some View {
+        GeometryReader { geo in
+            ZStack {
+                Color(nsColor: NSColor(calibratedWhite: 0.11, alpha: 1.0))
+
+                if let image = viewModel.previewImage {
+                    Image(nsImage: image)
+                        .resizable()
+                        .aspectRatio(contentMode: .fit)
+                        .frame(
+                            maxWidth: max(100, geo.size.width - 48),
+                            maxHeight: max(100, geo.size.height - 48)
+                        )
+                        .shadow(color: .black.opacity(0.55), radius: 18, x: 0, y: 8)
+                } else {
+                    ProgressView("Rendering preview…")
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var filmstripBar: some View {
+        ScrollView(.horizontal, showsIndicators: true) {
+            LazyHStack(spacing: 10) {
+                ForEach(viewModel.photos) { photo in
+                    let isSelected = (viewModel.selectedPhoto?.id == photo.id)
+                    Button {
+                        viewModel.selectPhoto(photo.url)
+                    } label: {
+                        VStack(spacing: 4) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 6)
+                                    .fill(Color.white.opacity(0.06))
+                                    .frame(width: 72, height: 72)
+
+                                if let thumb = viewModel.thumbnails[photo.url] {
+                                    Image(nsImage: thumb)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fill)
+                                        .frame(width: 68, height: 68)
+                                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                                } else {
+                                    Image(systemName: "photo")
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6)
+                                    .strokeBorder(
+                                        isSelected ? Color.accentColor : Color.white.opacity(0.12),
+                                        lineWidth: isSelected ? 2.5 : 1
+                                    )
+                            )
+
+                            Text(photo.name)
+                                .font(.caption2)
+                                .foregroundStyle(isSelected ? .white : .secondary)
+                                .lineLimit(1)
+                                .frame(width: 74)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+        }
+        .frame(height: 112)
+        .background(Color(nsColor: NSColor(calibratedWhite: 0.14, alpha: 1.0)))
+    }
+
+    // MARK: - Drag and Drop Helper
+
+    private func handleDrop(providers: [NSItemProvider]) -> Bool {
+        guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) else {
+            return false
+        }
+        provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+            let url: URL?
+            if let data = item as? Data {
+                url = URL(dataRepresentation: data, relativeTo: nil)
+            } else if let nsURL = item as? URL {
+                url = nsURL
+            } else {
+                url = nil
+            }
+            if let url {
+                Task { @MainActor in
+                    viewModel.handleDroppedURLs([url])
+                }
+            }
+        }
+        return true
+    }
+}
