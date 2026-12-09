@@ -138,6 +138,10 @@ final class AppViewModel {
     var carouselSplitFit: CarouselSplitFit = .fillEdgeToEdge {
         didSet { savePreferences(); schedulePreviewRefresh() }
     }
+    /// Per-photo custom crop pan offsets for Full-Bleed carousel splits (session memory).
+    var perPhotoCropPan: [URL: CropPanOffset] = [:]
+    var isDraggingCrop: Bool = false
+    @ObservationIgnored private var dragStartCropPan: CropPanOffset?
 
     // Multi-Target Export (additional presets exported alongside `selectedPreset`)
     var additionalPresetIDs: Set<String> = [] {
@@ -357,7 +361,87 @@ final class AppViewModel {
         }
     }
 
-    func config(for preset: PlatformPreset, subfolderOverride: String? = nil) -> ExportConfig {
+    var currentCropPan: CropPanOffset {
+        guard let url = selectedPhoto?.url else { return .zero }
+        return perPhotoCropPan[url] ?? .zero
+    }
+
+    var activeSplitCropAxis: SplitCropAxis {
+        guard carouselSplitCount.isEnabled, carouselSplitFit == .fillEdgeToEdge else {
+            return .none
+        }
+        return previewLayout?.fullBleedCropAxis ?? .none
+    }
+
+    var activeSplitOffsetValue: Double {
+        get {
+            switch activeSplitCropAxis {
+            case .horizontal: return currentCropPan.x
+            case .vertical: return currentCropPan.y
+            case .none: return 0.0
+            }
+        }
+        set {
+            guard let url = selectedPhoto?.url else { return }
+            var pan = perPhotoCropPan[url] ?? .zero
+            switch activeSplitCropAxis {
+            case .horizontal:
+                pan.x = min(max(newValue, -1.0), 1.0)
+            case .vertical:
+                pan.y = min(max(newValue, -1.0), 1.0)
+            case .none:
+                return
+            }
+            perPhotoCropPan[url] = pan
+            schedulePreviewRefresh(interactiveDrag: true)
+        }
+    }
+
+    func handleSplitCropDragChanged(translation: CGSize, imageDisplaySize: CGSize) {
+        guard let url = selectedPhoto?.url,
+              let layout = previewLayout,
+              activeSplitCropAxis != .none else { return }
+
+        if dragStartCropPan == nil {
+            dragStartCropPan = perPhotoCropPan[url] ?? .zero
+            isDraggingCrop = true
+        }
+        guard let start = dragStartCropPan else { return }
+
+        let slackRatio = max(0.06, layout.fullBleedSlackRatio)
+        var updated = start
+
+        switch activeSplitCropAxis {
+        case .horizontal:
+            let slackPts = max(24.0, Double(imageDisplaySize.width) * slackRatio)
+            let delta = -(Double(translation.width) * 2.0) / slackPts
+            updated.x = min(max(start.x + delta, -1.0), 1.0)
+        case .vertical:
+            let slackPts = max(24.0, Double(imageDisplaySize.height) * slackRatio)
+            let delta = -(Double(translation.height) * 2.0) / slackPts
+            updated.y = min(max(start.y + delta, -1.0), 1.0)
+        case .none:
+            return
+        }
+
+        perPhotoCropPan[url] = updated
+        schedulePreviewRefresh(interactiveDrag: true)
+    }
+
+    func handleSplitCropDragEnded() {
+        guard isDraggingCrop || dragStartCropPan != nil else { return }
+        dragStartCropPan = nil
+        isDraggingCrop = false
+        schedulePreviewRefresh(immediate: true)
+    }
+
+    func resetCurrentCropPan() {
+        guard let url = selectedPhoto?.url else { return }
+        perPhotoCropPan.removeValue(forKey: url)
+        schedulePreviewRefresh(immediate: true)
+    }
+
+    func config(for preset: PlatformPreset, subfolderOverride: String? = nil, cropPan: CropPanOffset = .zero) -> ExportConfig {
         ExportConfig(
             fitMode: preset.fitMode,
             subfolderName: subfolderOverride ?? preset.defaultSubfolder,
@@ -377,7 +461,8 @@ final class AppViewModel {
             ),
             carouselSplit: CarouselSplitConfig(
                 slideCount: carouselSplitCount,
-                fit: carouselSplitFit
+                fit: carouselSplitFit,
+                cropPan: cropPan
             ),
             outputFormat: outputFormat,
             jpegQuality: jpegQuality,
@@ -394,11 +479,11 @@ final class AppViewModel {
     }
 
     var currentConfig: ExportConfig {
-        config(for: selectedPreset, subfolderOverride: subfolderName)
+        config(for: selectedPreset, subfolderOverride: subfolderName, cropPan: currentCropPan)
     }
 
     var allTargetSpecs: [MultiTargetSpec] {
-        var specs = [MultiTargetSpec(preset: selectedPreset, config: currentConfig)]
+        var specs = [MultiTargetSpec(preset: selectedPreset, config: config(for: selectedPreset, subfolderOverride: subfolderName))]
         for extra in additionalPresets {
             specs.append(MultiTargetSpec(preset: extra, config: config(for: extra)))
         }
@@ -451,6 +536,7 @@ final class AppViewModel {
         lastMultiSummary = nil
         inputFolder = folderURL
         selectedForExportIDs.removeAll()
+        perPhotoCropPan.removeAll()
         lastSelectionAnchorID = nil
         thumbnails.removeAll()
 
@@ -548,7 +634,7 @@ final class AppViewModel {
 
     // MARK: - Live Preview
 
-    func schedulePreviewRefresh(immediate: Bool = false) {
+    func schedulePreviewRefresh(immediate: Bool = false, interactiveDrag: Bool = false) {
         previewTask?.cancel()
         guard let photo = selectedPhoto else {
             previewImage = nil
@@ -560,10 +646,12 @@ final class AppViewModel {
         let config = currentConfig
         let processor = batchProcessor.imageProcessor
         let photoURL = photo.url
+        let maxDim = interactiveDrag ? 960 : 1920
+        let delayMs = interactiveDrag ? 40 : 90
 
         previewTask = Task { [weak self] in
             if !immediate {
-                try? await Task.sleep(for: .milliseconds(90))
+                try? await Task.sleep(for: .milliseconds(delayMs))
             }
             guard !Task.isCancelled else { return }
             await MainActor.run { self?.isRenderingPreview = true }
@@ -574,7 +662,7 @@ final class AppViewModel {
                     let rendered = try processor.renderPreview(
                         from: photoURL,
                         config: config,
-                        maxCanvasDimension: 1920
+                        maxCanvasDimension: maxDim
                     )
                     return .success((rendered.image, rendered.layout, meta))
                 } catch {
@@ -662,6 +750,7 @@ final class AppViewModel {
         currentExportFile = ""
 
         let processor = batchProcessor
+        let cropOverrides = perPhotoCropPan
 
         exportTask = Task { @MainActor [weak self] in
             guard let viewModel = self else { return }
@@ -669,7 +758,8 @@ final class AppViewModel {
                 let summary = try await processor.processFolderMultiTarget(
                     at: inputFolder,
                     targets: targets,
-                    onlyFiles: onlyFiles
+                    onlyFiles: onlyFiles,
+                    perFileCropPan: cropOverrides
                 ) { [weak viewModel] progress in
                     Task { @MainActor in
                         viewModel?.exportCompleted = progress.completed

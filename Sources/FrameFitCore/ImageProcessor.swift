@@ -268,12 +268,13 @@ public final class ImageProcessor: Sendable {
             renderLayout = fullLayout
         }
 
-        // 3b. For Full-Bleed Carousel Split, center-crop linear float buffer to exact strip aspect before Lanczos5
+        // 3b. For Full-Bleed Carousel Split, crop linear float buffer to exact strip aspect with pan offset before Lanczos5
         var scaleSourceBuffer = linearBuffer
         if config.carouselSplit.isEnabled && config.carouselSplit.fit == .fillEdgeToEdge {
-            scaleSourceBuffer = centerCroppedSubBuffer(
+            scaleSourceBuffer = croppedSubBuffer(
                 of: linearBuffer,
-                targetAspect: Double(renderLayout.imageWidth) / Double(max(1, renderLayout.imageHeight))
+                targetAspect: Double(renderLayout.imageWidth) / Double(max(1, renderLayout.imageHeight)),
+                pan: config.carouselSplit.cropPan
             )
         }
 
@@ -376,8 +377,13 @@ public final class ImageProcessor: Sendable {
 
     // MARK: - Buffer Helpers
 
-    /// Returns a zero-copy vImage_Buffer view centered inside `source` matching `targetAspect`.
-    private func centerCroppedSubBuffer(of source: vImage_Buffer, targetAspect: Double) -> vImage_Buffer {
+    /// Returns a zero-copy vImage_Buffer view inside `source` matching `targetAspect`,
+    /// positioned by `pan` (`-1.0` = top/left edge, `0.0` = center, `+1.0` = bottom/right edge).
+    private func croppedSubBuffer(
+        of source: vImage_Buffer,
+        targetAspect: Double,
+        pan: CropPanOffset
+    ) -> vImage_Buffer {
         let srcW = Int(source.width)
         let srcH = Int(source.height)
         let srcAspect = Double(srcW) / Double(max(1, srcH))
@@ -385,17 +391,22 @@ public final class ImageProcessor: Sendable {
         let cropW: Int
         let cropH: Int
         if srcAspect > targetAspect {
-            // Source is wider than target strip -> crop left & right evenly
+            // Source is wider than target strip -> horizontal crop slack
             cropH = srcH
             cropW = max(1, min(srcW, Int(round(Double(srcH) * targetAspect))))
         } else {
-            // Source is taller than target strip -> crop top & bottom evenly
+            // Source is taller than target strip -> vertical crop slack
             cropW = srcW
             cropH = max(1, min(srcH, Int(round(Double(srcW) / targetAspect))))
         }
 
-        let startX = (srcW - cropW) / 2
-        let startY = (srcH - cropH) / 2
+        let maxStartX = max(0, srcW - cropW)
+        let maxStartY = max(0, srcH - cropH)
+        let normX = (min(max(pan.x, -1.0), 1.0) + 1.0) * 0.5
+        let normY = (min(max(pan.y, -1.0), 1.0) + 1.0) * 0.5
+        let startX = min(maxStartX, max(0, Int(round(Double(maxStartX) * normX))))
+        let startY = min(maxStartY, max(0, Int(round(Double(maxStartY) * normY))))
+
         let byteOffset = startY * source.rowBytes + startX * 16 // 4 floats * 4 bytes per pixel
         return vImage_Buffer(
             data: source.data.advanced(by: byteOffset),

@@ -391,4 +391,102 @@ struct ExifFrameTests {
         #expect(!FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("instagram-4x5/A.jpg").path))
         #expect(!FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("instagram-4x5/C.jpg").path))
     }
+
+    @Test("Carousel split crop pan reframes vertically and horizontally with exact axis detection")
+    func carouselSplitCropPanReframesBothAxes() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FrameFitPanTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let processor = ImageProcessor()
+
+        func samplePixel(at url: URL, x: Int, y: Int) throws -> (UInt8, UInt8, UInt8) {
+            let src = try #require(CGImageSourceCreateWithURL(url as CFURL, nil))
+            let cg = try #require(CGImageSourceCreateImageAtIndex(src, 0, nil))
+            var px = [UInt8](repeating: 0, count: cg.width * cg.height * 4)
+            let ctx = CGContext(
+                data: &px, width: cg.width, height: cg.height, bitsPerComponent: 8, bytesPerRow: cg.width * 4,
+                space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+            )!
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cg.width, height: cg.height))
+            let i = (y * cg.width + x) * 4
+            return (px[i], px[i + 1], px[i + 2])
+        }
+
+        // 1. Vertical slack test: 1600x1600 (1:1) inside 2-slide 4:5 (2880x1800 = 1.6:1)
+        // Top 30% red, middle gray, bottom 30% blue
+        var vBytes = Data(count: 1600 * 1600 * 4)
+        vBytes.withUnsafeMutableBytes { raw in
+            let p = raw.bindMemory(to: UInt8.self).baseAddress!
+            for y in 0..<1600 {
+                let rgb: (UInt8, UInt8, UInt8) = y < 480 ? (230, 30, 30) : (y > 1120 ? (30, 60, 230) : (120, 120, 120))
+                for x in 0..<1600 {
+                    let i = (y * 1600 + x) * 4
+                    p[i] = rgb.0; p[i + 1] = rgb.1; p[i + 2] = rgb.2; p[i + 3] = 255
+                }
+            }
+        }
+        let vCG = CGImage(
+            width: 1600, height: 1600, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 1600 * 4,
+            space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: CGDataProvider(data: vBytes as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+        let vSrc = tempDir.appendingPathComponent("square.jpg")
+        let vDest = CGImageDestinationCreateWithURL(vSrc as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(vDest, vCG, [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
+        #expect(CGImageDestinationFinalize(vDest))
+
+        var topConfig = ExportConfig.from(preset: .instagramCarousel4x5)
+        topConfig.carouselSplit = CarouselSplitConfig(slideCount: .twoSlides, fit: .fillEdgeToEdge, cropPan: CropPanOffset(x: 0, y: -1.0))
+        let topRes = try processor.processFile(at: vSrc, to: tempDir.appendingPathComponent("top.jpg"), config: topConfig)
+        #expect(topRes.layout.fullBleedCropAxis == .vertical)
+        #expect(topRes.layout.fullBleedSlackRatio > 0.5)
+        let topSample = try samplePixel(at: topRes.outputURLs[0], x: 700, y: 120)
+        #expect(topSample.0 > 190 && topSample.2 < 70) // Red top band visible!
+
+        var bottomConfig = topConfig
+        bottomConfig.carouselSplit.cropPan = CropPanOffset(x: 0, y: 1.0)
+        let bottomRes = try processor.processFile(at: vSrc, to: tempDir.appendingPathComponent("bottom.jpg"), config: bottomConfig)
+        let bottomSample = try samplePixel(at: bottomRes.outputURLs[0], x: 700, y: 1680)
+        #expect(bottomSample.2 > 190 && bottomSample.0 < 70) // Blue bottom band visible!
+
+        // 2. Horizontal slack test: 3200x1000 (3.2:1 pano) inside 2-slide 4:5 (1.6:1)
+        // Left 25% red, middle gray, right 25% green
+        var hBytes = Data(count: 3200 * 1000 * 4)
+        hBytes.withUnsafeMutableBytes { raw in
+            let p = raw.bindMemory(to: UInt8.self).baseAddress!
+            for y in 0..<1000 {
+                for x in 0..<3200 {
+                    let rgb: (UInt8, UInt8, UInt8) = x < 800 ? (230, 30, 30) : (x > 2400 ? (30, 210, 60) : (120, 120, 120))
+                    let i = (y * 3200 + x) * 4
+                    p[i] = rgb.0; p[i + 1] = rgb.1; p[i + 2] = rgb.2; p[i + 3] = 255
+                }
+            }
+        }
+        let hCG = CGImage(
+            width: 3200, height: 1000, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 3200 * 4,
+            space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: CGDataProvider(data: hBytes as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+        let hSrc = tempDir.appendingPathComponent("pano.jpg")
+        let hDest = CGImageDestinationCreateWithURL(hSrc as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(hDest, hCG, [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
+        #expect(CGImageDestinationFinalize(hDest))
+
+        var leftConfig = ExportConfig.from(preset: .instagramCarousel4x5)
+        leftConfig.carouselSplit = CarouselSplitConfig(slideCount: .twoSlides, fit: .fillEdgeToEdge, cropPan: CropPanOffset(x: -1.0, y: 0))
+        let leftRes = try processor.processFile(at: hSrc, to: tempDir.appendingPathComponent("left.jpg"), config: leftConfig)
+        #expect(leftRes.layout.fullBleedCropAxis == .horizontal)
+        #expect(leftRes.layout.fullBleedSlackRatio > 0.9)
+        let leftSample = try samplePixel(at: leftRes.outputURLs[0], x: 100, y: 900)
+        #expect(leftSample.0 > 190 && leftSample.1 < 70) // Red far-left band visible on Slide 1!
+
+        var rightConfig = leftConfig
+        rightConfig.carouselSplit.cropPan = CropPanOffset(x: 1.0, y: 0)
+        let rightRes = try processor.processFile(at: hSrc, to: tempDir.appendingPathComponent("right.jpg"), config: rightConfig)
+        let rightSample = try samplePixel(at: rightRes.outputURLs[1], x: 1340, y: 900)
+        #expect(rightSample.1 > 170 && rightSample.0 < 70) // Green far-right band visible on Slide 2!
+    }
 }

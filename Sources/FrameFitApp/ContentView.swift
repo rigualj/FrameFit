@@ -235,6 +235,37 @@ struct ContentView: View {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
+
+                    if viewModel.activeSplitCropAxis != .none {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(viewModel.activeSplitCropAxis == .vertical
+                                     ? "Reframe Crop (Up / Down)"
+                                     : "Reframe Crop (Left / Right)")
+                                    .font(.caption)
+                                Spacer()
+                                if !viewModel.currentCropPan.isCentered {
+                                    Button("Center") {
+                                        viewModel.resetCurrentCropPan()
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .font(.caption2)
+                                } else {
+                                    Text("Centered")
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Slider(value: $viewModel.activeSplitOffsetValue, in: -1.0...1.0, step: 0.02) { editing in
+                                if !editing {
+                                    viewModel.schedulePreviewRefresh(immediate: true)
+                                }
+                            }
+                        }
+                        .padding(8)
+                        .background(Color.cyan.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+                    }
+
                     Text("Slices wide shots seamlessly across \(viewModel.carouselSplitCount.rawValue) swipeable slides (_01, _02\(viewModel.carouselSplitCount == .threeSlides ? ", _03" : "")).")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
@@ -727,6 +758,30 @@ struct ContentView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(Color.cyan.opacity(0.16), in: Capsule())
+
+                    if viewModel.activeSplitCropAxis != .none {
+                        Label(
+                            viewModel.activeSplitCropAxis == .vertical
+                                ? "Drag up/down to reframe"
+                                : "Drag left/right to reframe",
+                            systemImage: viewModel.activeSplitCropAxis == .vertical
+                                ? "arrow.up.and.down"
+                                : "arrow.left.and.right"
+                        )
+                        .font(.caption2)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.10), in: Capsule())
+
+                        if !viewModel.currentCropPan.isCentered {
+                            Button("Reset Crop") {
+                                viewModel.resetCurrentCropPan()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
                 } else if viewModel.exifFrameEnabled {
                     let frameTitle = viewModel.exifBackdrop == .blurredPhoto ? "Blurred EXIF Frame" : "Gallery EXIF Mat"
                     Text("\(frameTitle) · Photo \(layout.imageWidth)×\(layout.imageHeight)")
@@ -775,13 +830,14 @@ struct ContentView: View {
 
                 if let image = viewModel.previewImage {
                     let slideCount = viewModel.previewLayout?.slideCount ?? 1
+                    let canDragCrop = viewModel.activeSplitCropAxis != .none
                     Image(nsImage: image)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
                         .overlay {
-                            if slideCount > 1 {
-                                GeometryReader { imgGeo in
-                                    ZStack(alignment: .topLeading) {
+                            GeometryReader { imgGeo in
+                                ZStack(alignment: .topLeading) {
+                                    if slideCount > 1 {
                                         ForEach(1..<slideCount, id: \.self) { cutIndex in
                                             let x = imgGeo.size.width * CGFloat(cutIndex) / CGFloat(slideCount)
                                             Path { path in
@@ -808,8 +864,31 @@ struct ContentView: View {
                                         }
                                         .padding(.top, 10)
                                     }
+
+                                    if canDragCrop {
+                                        Color.clear
+                                            .contentShape(Rectangle())
+                                            .gesture(
+                                                DragGesture(minimumDistance: 2)
+                                                    .onChanged { value in
+                                                        viewModel.handleSplitCropDragChanged(
+                                                            translation: value.translation,
+                                                            imageDisplaySize: imgGeo.size
+                                                        )
+                                                    }
+                                                    .onEnded { _ in
+                                                        viewModel.handleSplitCropDragEnded()
+                                                    }
+                                            )
+                                            .onHover { hovering in
+                                                if hovering {
+                                                    NSCursor.openHand.push()
+                                                } else {
+                                                    NSCursor.pop()
+                                                }
+                                            }
+                                    }
                                 }
-                                .allowsHitTesting(false)
                             }
                         }
                         .frame(
