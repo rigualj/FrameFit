@@ -62,6 +62,7 @@ public final class BatchProcessor: Sendable {
         at inputFolder: URL,
         config: ExportConfig,
         onlyFiles: [URL]? = nil,
+        perFileCropPan: [URL: CropPanOffset] = [:],
         maxConcurrency: Int? = nil,
         onProgress: (@Sendable (BatchProgress) -> Void)? = nil
     ) async throws -> BatchSummary {
@@ -104,12 +105,17 @@ public final class BatchProcessor: Sendable {
                 guard nextIndex < total else { return }
                 let sourceURL = files[nextIndex]
                 let destURL = outputFileURL(for: sourceURL, in: outputFolder, format: config.outputFormat)
+                var fileConfig = config
+                if let customPan = perFileCropPan[sourceURL] {
+                    fileConfig.carouselSplit.cropPan = customPan
+                }
+                let finalConfig = fileConfig
                 nextIndex += 1
 
                 group.addTask {
                     try Task.checkCancellation()
                     do {
-                        let res = try processor.processFile(at: sourceURL, to: destURL, config: config)
+                        let res = try processor.processFile(at: sourceURL, to: destURL, config: finalConfig)
                         return .success(res)
                     } catch {
                         return .failure(ImageProcessFailure(
@@ -169,6 +175,7 @@ public final class BatchProcessor: Sendable {
         at inputFolder: URL,
         targets: [MultiTargetSpec],
         onlyFiles: [URL]? = nil,
+        perFileCropPan: [URL: CropPanOffset] = [:],
         maxConcurrency: Int? = nil,
         onProgress: (@Sendable (MultiBatchProgress) -> Void)? = nil
     ) async throws -> MultiBatchSummary {
@@ -203,6 +210,7 @@ public final class BatchProcessor: Sendable {
                 at: inputFolder,
                 config: spec.config,
                 onlyFiles: files,
+                perFileCropPan: perFileCropPan,
                 maxConcurrency: maxConcurrency
             ) { progress in
                 onProgress?(MultiBatchProgress(

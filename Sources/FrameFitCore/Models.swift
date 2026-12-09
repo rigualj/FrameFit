@@ -382,14 +382,46 @@ public enum CarouselSplitFit: String, Sendable, Codable, CaseIterable, Identifia
     }
 }
 
+/// Normalized pan offset (`-1.0 ... 1.0`) for reframing cropped Full-Bleed carousel splits.
+/// - `x = -1.0`: far left edge of source photo, `0.0`: centered, `+1.0`: far right edge.
+/// - `y = -1.0`: top edge of source photo, `0.0`: centered, `+1.0`: bottom edge.
+public struct CropPanOffset: Sendable, Codable, Equatable, Hashable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double = 0.0, y: Double = 0.0) {
+        self.x = min(max(x, -1.0), 1.0)
+        self.y = min(max(y, -1.0), 1.0)
+    }
+
+    public static let zero = CropPanOffset(x: 0.0, y: 0.0)
+
+    public var isCentered: Bool {
+        abs(x) < 1e-4 && abs(y) < 1e-4
+    }
+}
+
+/// Which axis has crop slack when a photo is full-bleed cropped into a multi-slide strip.
+public enum SplitCropAxis: Sendable, Equatable {
+    case none
+    case horizontal
+    case vertical
+}
+
 /// Configuration for slicing a wide photo cleanly across 2 or 3 seamless carousel slides.
 public struct CarouselSplitConfig: Sendable, Codable, Equatable, Hashable {
     public var slideCount: CarouselSplitCount
     public var fit: CarouselSplitFit
+    public var cropPan: CropPanOffset
 
-    public init(slideCount: CarouselSplitCount = .off, fit: CarouselSplitFit = .fillEdgeToEdge) {
+    public init(
+        slideCount: CarouselSplitCount = .off,
+        fit: CarouselSplitFit = .fillEdgeToEdge,
+        cropPan: CropPanOffset = .zero
+    ) {
         self.slideCount = slideCount
         self.fit = fit
+        self.cropPan = cropPan
     }
 
     public var isEnabled: Bool { slideCount.isEnabled }
@@ -566,6 +598,35 @@ public struct LayoutPlan: Sendable, Equatable {
     }
 
     public var slideWidth: Int { canvasWidth / max(1, slideCount) }
+
+    /// For a Full-Bleed carousel split, reports which axis has hidden crop slack (horizontal vs vertical).
+    public var fullBleedCropAxis: SplitCropAxis {
+        guard slideCount > 1, sourceWidth > 0, sourceHeight > 0, imageWidth > 0, imageHeight > 0 else {
+            return .none
+        }
+        let srcAspect = Double(sourceWidth) / Double(sourceHeight)
+        let dstAspect = Double(imageWidth) / Double(imageHeight)
+        let relDiff = abs(srcAspect - dstAspect) / max(srcAspect, dstAspect)
+        if relDiff < 0.004 {
+            return .none
+        }
+        return srcAspect > dstAspect ? .horizontal : .vertical
+    }
+
+    /// Ratio of hidden cropped pixels to visible pixels along `fullBleedCropAxis` (for exact 1:1 UI drag tracking).
+    public var fullBleedSlackRatio: Double {
+        guard sourceWidth > 0, sourceHeight > 0, imageWidth > 0, imageHeight > 0 else { return 0.0 }
+        let srcAspect = Double(sourceWidth) / Double(sourceHeight)
+        let dstAspect = Double(imageWidth) / Double(imageHeight)
+        switch fullBleedCropAxis {
+        case .none:
+            return 0.0
+        case .horizontal:
+            return max(0.0, (srcAspect / dstAspect) - 1.0)
+        case .vertical:
+            return max(0.0, (dstAspect / srcAspect) - 1.0)
+        }
+    }
 
     public var hasBorders: Bool {
         canvasWidth > imageWidth || canvasHeight > imageHeight

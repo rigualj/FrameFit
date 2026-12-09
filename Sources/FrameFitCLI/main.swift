@@ -240,6 +240,16 @@ struct FrameFitCLI {
                     carouselSplit.slideCount = .twoSlides
                 }
 
+            case "--split-offset":
+                let val = try nextValue(for: arg)
+                guard let num = Double(val), num >= -1.0, num <= 1.0 else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Expected offset between -1.0 (top/left) and 1.0 (bottom/right).")
+                }
+                carouselSplit.cropPan = CropPanOffset(x: num, y: num)
+                if !carouselSplit.isEnabled {
+                    carouselSplit.slideCount = .twoSlides
+                }
+
             case "--copyright":
                 copyrightOverride = try nextValue(for: arg)
 
@@ -515,6 +525,7 @@ struct FrameFitCLI {
         SEAMLESS CAROUSEL SPLIT:
               --split <2|3>          Slice wide/panoramic photos across 2 or 3 seamless carousel slides
               --split-fit <fill|fit> Full-bleed edge-to-edge (fill, default) or uncropped (fit)
+              --split-offset <val>   Reframe full-bleed crop from -1.0 (top/left) to 1.0 (bottom/right)
 
         OUTPUT & QUALITY:
           -f, --format <fmt>         Output format: jpeg-444 (default, full chroma), jpeg, or png
