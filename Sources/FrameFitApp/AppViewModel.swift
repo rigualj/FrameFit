@@ -13,13 +13,47 @@ struct PhotoItem: Identifiable, Hashable {
     var id: URL { url }
 }
 
+private struct PersistedPreferences: Codable {
+    var selectedPresetID: String
+    var additionalPresetIDs: [String]
+    var borderColor: BorderColor
+    var galleryMarginPercent: Double
+    var exifFrameEnabled: Bool
+    var exifBackdrop: ExifFrameBackdrop
+    var exifShowCameraModel: Bool
+    var exifShowLens: Bool
+    var exifShowExposureSettings: Bool
+    var exifCustomCaption: String
+    var exifBlurIntensity: Double
+    var exifRoundedCorners: Bool
+    var exifDropShadow: Bool
+    var exifTextAppearance: ExifFrameTextAppearance
+    var carouselSplitCount: CarouselSplitCount
+    var carouselSplitFit: CarouselSplitFit
+    var outputFormat: OutputFormat
+    var jpegQuality: Double
+    var sharpening: SharpeningLevel
+    var metadataPolicy: MetadataPolicy
+    var copyrightOverride: String
+    var convertToSRGB: Bool
+    var allowUpscaling: Bool
+    var skipExisting: Bool
+    var includeAllImageFormats: Bool
+}
+
 @MainActor
 @Observable
 final class AppViewModel {
+    private static let prefsKey = "FrameFit.Preferences.v1"
+    private var isRestoringPreferences = false
+    @ObservationIgnored private var keyMonitor: Any?
+
     // Source & Selection
     var inputFolder: URL?
     var photos: [PhotoItem] = []
     var selectedPhotoID: URL?
+    var selectedForExportIDs: Set<URL> = []
+    private var lastSelectionAnchorID: URL?
     var thumbnails: [URL: NSImage] = [:]
 
     // Preset & Config Controls
@@ -30,6 +64,7 @@ final class AppViewModel {
                 subfolderName = selectedPreset.defaultSubfolder
             }
             jpegQuality = selectedPreset.recommendedQuality
+            savePreferences()
             schedulePreviewRefresh()
         }
     }
@@ -44,33 +79,100 @@ final class AppViewModel {
     private var hasCustomSubfolder = false
 
     var borderColor: BorderColor = .pureWhite {
-        didSet { schedulePreviewRefresh() }
+        didSet { savePreferences(); schedulePreviewRefresh() }
     }
 
     var isDropTargeted: Bool = false
 
     var galleryMarginPercent: Double = 0.0 {
-        didSet { schedulePreviewRefresh() }
+        didSet { savePreferences(); schedulePreviewRefresh() }
     }
 
-    var outputFormat: OutputFormat = .jpegFullChroma
-    var jpegQuality: Double = 0.93
+    var exifFrameEnabled: Bool = false {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var exifBackdrop: ExifFrameBackdrop = .blurredPhoto {
+        didSet {
+            if !isRestoringPreferences {
+                if exifBackdrop == .solidBorderColor && oldValue != .solidBorderColor {
+                    exifRoundedCorners = false
+                    exifDropShadow = false
+                } else if exifBackdrop == .blurredPhoto && oldValue != .blurredPhoto {
+                    exifRoundedCorners = true
+                    exifDropShadow = true
+                }
+            }
+            savePreferences()
+            schedulePreviewRefresh()
+        }
+    }
+    var exifShowCameraModel: Bool = true {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var exifShowLens: Bool = true {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var exifShowExposureSettings: Bool = true {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var exifCustomCaption: String = "" {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var exifBlurIntensity: Double = 0.72 {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var exifRoundedCorners: Bool = true {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var exifDropShadow: Bool = true {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var exifTextAppearance: ExifFrameTextAppearance = .auto {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+
+    // Seamless Carousel Split
+    var carouselSplitCount: CarouselSplitCount = .off {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var carouselSplitFit: CarouselSplitFit = .fillEdgeToEdge {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+
+    // Multi-Target Export (additional presets exported alongside `selectedPreset`)
+    var additionalPresetIDs: Set<String> = [] {
+        didSet { savePreferences() }
+    }
+
+    var outputFormat: OutputFormat = .jpegFullChroma {
+        didSet { savePreferences() }
+    }
+    var jpegQuality: Double = 0.93 {
+        didSet { savePreferences() }
+    }
     var sharpening: SharpeningLevel = .medium {
-        didSet { schedulePreviewRefresh() }
+        didSet { savePreferences(); schedulePreviewRefresh() }
     }
 
-    var metadataPolicy: MetadataPolicy = .stripPrivateKeepCopyright
-    var copyrightOverride: String = ""
+    var metadataPolicy: MetadataPolicy = .stripPrivateKeepCopyright {
+        didSet { savePreferences() }
+    }
+    var copyrightOverride: String = "" {
+        didSet { savePreferences() }
+    }
     var convertToSRGB: Bool = true {
-        didSet { schedulePreviewRefresh() }
+        didSet { savePreferences(); schedulePreviewRefresh() }
     }
     var allowUpscaling: Bool = false {
-        didSet { schedulePreviewRefresh() }
+        didSet { savePreferences(); schedulePreviewRefresh() }
     }
-    var skipExisting: Bool = false
+    var skipExisting: Bool = false {
+        didSet { savePreferences() }
+    }
     var includeAllImageFormats: Bool = false {
         didSet {
-            if let folder = inputFolder {
+            savePreferences()
+            if !isRestoringPreferences, let folder = inputFolder {
                 loadFolder(folder)
             }
         }
@@ -86,8 +188,9 @@ final class AppViewModel {
     var isExporting: Bool = false
     var exportCompleted: Int = 0
     var exportTotal: Int = 0
+    var currentExportTargetName: String = ""
     var currentExportFile: String = ""
-    var lastSummary: BatchSummary?
+    var lastMultiSummary: MultiBatchSummary?
     var errorMessage: String?
 
     private let batchProcessor = BatchProcessor()
@@ -95,12 +198,187 @@ final class AppViewModel {
     private var thumbnailTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
 
-    var currentConfig: ExportConfig {
+    init() {
+        restorePreferences()
+        installKeyboardMonitor()
+    }
+
+    // MARK: - Persistence
+
+    private func restorePreferences() {
+        guard let data = UserDefaults.standard.data(forKey: Self.prefsKey),
+              let prefs = try? JSONDecoder().decode(PersistedPreferences.self, from: data) else {
+            return
+        }
+        isRestoringPreferences = true
+        defer { isRestoringPreferences = false }
+
+        if let preset = PlatformPreset.find(id: prefs.selectedPresetID) {
+            selectedPreset = preset
+            subfolderName = preset.defaultSubfolder
+            hasCustomSubfolder = false
+        }
+        additionalPresetIDs = Set(prefs.additionalPresetIDs)
+        borderColor = prefs.borderColor
+        galleryMarginPercent = prefs.galleryMarginPercent
+        exifFrameEnabled = prefs.exifFrameEnabled
+        exifBackdrop = prefs.exifBackdrop
+        exifShowCameraModel = prefs.exifShowCameraModel
+        exifShowLens = prefs.exifShowLens
+        exifShowExposureSettings = prefs.exifShowExposureSettings
+        exifCustomCaption = prefs.exifCustomCaption
+        exifBlurIntensity = prefs.exifBlurIntensity
+        exifRoundedCorners = prefs.exifRoundedCorners
+        exifDropShadow = prefs.exifDropShadow
+        exifTextAppearance = prefs.exifTextAppearance
+        carouselSplitCount = prefs.carouselSplitCount
+        carouselSplitFit = prefs.carouselSplitFit
+        outputFormat = prefs.outputFormat
+        jpegQuality = prefs.jpegQuality
+        sharpening = prefs.sharpening
+        metadataPolicy = prefs.metadataPolicy
+        copyrightOverride = prefs.copyrightOverride
+        convertToSRGB = prefs.convertToSRGB
+        allowUpscaling = prefs.allowUpscaling
+        skipExisting = prefs.skipExisting
+        includeAllImageFormats = prefs.includeAllImageFormats
+    }
+
+    private func savePreferences() {
+        guard !isRestoringPreferences else { return }
+        let prefs = PersistedPreferences(
+            selectedPresetID: selectedPreset.id,
+            additionalPresetIDs: Array(additionalPresetIDs),
+            borderColor: borderColor,
+            galleryMarginPercent: galleryMarginPercent,
+            exifFrameEnabled: exifFrameEnabled,
+            exifBackdrop: exifBackdrop,
+            exifShowCameraModel: exifShowCameraModel,
+            exifShowLens: exifShowLens,
+            exifShowExposureSettings: exifShowExposureSettings,
+            exifCustomCaption: exifCustomCaption,
+            exifBlurIntensity: exifBlurIntensity,
+            exifRoundedCorners: exifRoundedCorners,
+            exifDropShadow: exifDropShadow,
+            exifTextAppearance: exifTextAppearance,
+            carouselSplitCount: carouselSplitCount,
+            carouselSplitFit: carouselSplitFit,
+            outputFormat: outputFormat,
+            jpegQuality: jpegQuality,
+            sharpening: sharpening,
+            metadataPolicy: metadataPolicy,
+            copyrightOverride: copyrightOverride,
+            convertToSRGB: convertToSRGB,
+            allowUpscaling: allowUpscaling,
+            skipExisting: skipExisting,
+            includeAllImageFormats: includeAllImageFormats
+        )
+        if let data = try? JSONEncoder().encode(prefs) {
+            UserDefaults.standard.set(data, forKey: Self.prefsKey)
+        }
+    }
+
+    // MARK: - Keyboard Arrow Navigation
+
+    private func installKeyboardMonitor() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            // Never intercept arrow keys while user is editing a text field
+            if NSApp.keyWindow?.firstResponder is NSTextView {
+                return event
+            }
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control])
+            guard modifiers.isEmpty else { return event }
+
+            switch event.keyCode {
+            case 123: // Left Arrow
+                self.selectPreviousPhoto()
+                return nil
+            case 124: // Right Arrow
+                self.selectNextPhoto()
+                return nil
+            default:
+                return event
+            }
+        }
+    }
+
+    func selectPreviousPhoto() {
+        guard !photos.isEmpty else { return }
+        guard let currentID = selectedPhoto?.id,
+              let idx = photos.firstIndex(where: { $0.id == currentID }) else {
+            if let first = photos.first { selectPhoto(first.url) }
+            return
+        }
+        let prevIdx = max(0, idx - 1)
+        if prevIdx != idx {
+            selectPhoto(photos[prevIdx].url)
+        }
+    }
+
+    func selectNextPhoto() {
+        guard !photos.isEmpty else { return }
+        guard let currentID = selectedPhoto?.id,
+              let idx = photos.firstIndex(where: { $0.id == currentID }) else {
+            if let first = photos.first { selectPhoto(first.url) }
+            return
+        }
+        let nextIdx = min(photos.count - 1, idx + 1)
+        if nextIdx != idx {
+            selectPhoto(photos[nextIdx].url)
+        }
+    }
+
+    // MARK: - Derived Config & Selection Helpers
+
+    var additionalPresets: [PlatformPreset] {
+        PlatformPreset.builtIn.filter {
+            $0.id != selectedPreset.id && additionalPresetIDs.contains($0.id)
+        }
+    }
+
+    var activeTargetCount: Int {
+        1 + additionalPresets.count
+    }
+
+    var selectedForExportURLs: [URL] {
+        photos.map(\.url).filter { selectedForExportIDs.contains($0) }
+    }
+
+    var selectedExportCount: Int {
+        selectedForExportURLs.count
+    }
+
+    func toggleAdditionalPreset(_ preset: PlatformPreset) {
+        if additionalPresetIDs.contains(preset.id) {
+            additionalPresetIDs.remove(preset.id)
+        } else {
+            additionalPresetIDs.insert(preset.id)
+        }
+    }
+
+    func config(for preset: PlatformPreset, subfolderOverride: String? = nil) -> ExportConfig {
         ExportConfig(
-            fitMode: selectedPreset.fitMode,
-            subfolderName: subfolderName,
+            fitMode: preset.fitMode,
+            subfolderName: subfolderOverride ?? preset.defaultSubfolder,
             borderColor: borderColor,
             galleryMarginPercent: galleryMarginPercent / 100.0,
+            exifFrame: ExifFrameStyle(
+                isEnabled: exifFrameEnabled,
+                backdrop: exifBackdrop,
+                showCameraModel: exifShowCameraModel,
+                showLens: exifShowLens,
+                showExposureSettings: exifShowExposureSettings,
+                customCaption: exifCustomCaption,
+                blurIntensity: exifBlurIntensity,
+                roundedCorners: exifRoundedCorners,
+                dropShadow: exifDropShadow,
+                textAppearance: exifTextAppearance
+            ),
+            carouselSplit: CarouselSplitConfig(
+                slideCount: carouselSplitCount,
+                fit: carouselSplitFit
+            ),
             outputFormat: outputFormat,
             jpegQuality: jpegQuality,
             sharpening: sharpening,
@@ -113,6 +391,18 @@ final class AppViewModel {
             includeAllImageFormats: includeAllImageFormats,
             convertToSRGB: convertToSRGB
         )
+    }
+
+    var currentConfig: ExportConfig {
+        config(for: selectedPreset, subfolderOverride: subfolderName)
+    }
+
+    var allTargetSpecs: [MultiTargetSpec] {
+        var specs = [MultiTargetSpec(preset: selectedPreset, config: currentConfig)]
+        for extra in additionalPresets {
+            specs.append(MultiTargetSpec(preset: extra, config: config(for: extra)))
+        }
+        return specs
     }
 
     var outputFolderURL: URL? {
@@ -149,14 +439,19 @@ final class AppViewModel {
             loadFolder(folderURL)
             if !isDir.boolValue {
                 selectPhoto(first)
+                if urls.count > 1 {
+                    selectedForExportIDs = Set(urls)
+                }
             }
         }
     }
 
     func loadFolder(_ folderURL: URL) {
         errorMessage = nil
-        lastSummary = nil
+        lastMultiSummary = nil
         inputFolder = folderURL
+        selectedForExportIDs.removeAll()
+        lastSelectionAnchorID = nil
         thumbnails.removeAll()
 
         do {
@@ -188,6 +483,62 @@ final class AppViewModel {
         guard selectedPhotoID != url else { return }
         selectedPhotoID = url
         schedulePreviewRefresh(immediate: true)
+    }
+
+    /// Mac-native filmstrip click handling:
+    /// - Cmd+Click toggles selection for export
+    /// - Shift+Click selects a contiguous range
+    /// - Plain click previews the photo while keeping any existing multi-selection intact
+    func handleThumbnailClick(_ url: URL) {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.command) {
+            toggleExportSelection(url)
+            selectPhoto(url)
+        } else if flags.contains(.shift) {
+            selectRangeTo(url)
+            selectPhoto(url)
+        } else {
+            lastSelectionAnchorID = url
+            selectPhoto(url)
+        }
+    }
+
+    func toggleExportSelection(_ url: URL) {
+        if selectedForExportIDs.contains(url) {
+            selectedForExportIDs.remove(url)
+        } else {
+            selectedForExportIDs.insert(url)
+        }
+        lastSelectionAnchorID = url
+    }
+
+    func selectOnlyForExport(_ url: URL) {
+        selectedForExportIDs = [url]
+        lastSelectionAnchorID = url
+        selectPhoto(url)
+    }
+
+    func selectAllForExport() {
+        selectedForExportIDs = Set(photos.map(\.url))
+    }
+
+    func clearExportSelection() {
+        selectedForExportIDs.removeAll()
+    }
+
+    private func selectRangeTo(_ targetURL: URL) {
+        let anchor = lastSelectionAnchorID ?? selectedPhotoID ?? targetURL
+        guard let startIdx = photos.firstIndex(where: { $0.url == anchor }),
+              let endIdx = photos.firstIndex(where: { $0.url == targetURL }) else {
+            selectedForExportIDs.insert(targetURL)
+            lastSelectionAnchorID = targetURL
+            return
+        }
+        let low = min(startIdx, endIdx)
+        let high = max(startIdx, endIdx)
+        for idx in low...high {
+            selectedForExportIDs.insert(photos[idx].url)
+        }
     }
 
     func resetSubfolderToPresetDefault() {
@@ -276,33 +627,59 @@ final class AppViewModel {
         }
     }
 
-    // MARK: - Batch Export
+    // MARK: - Batch, Selective & Single-Photo Export
 
     func startExport() {
+        runExport(onlyFiles: nil)
+    }
+
+    func exportSelectedOrCurrent() {
+        let chosen = selectedForExportURLs
+        if !chosen.isEmpty {
+            runExport(onlyFiles: chosen)
+        } else if let current = selectedPhoto?.url {
+            runExport(onlyFiles: [current])
+        }
+    }
+
+    func exportSinglePhoto(_ url: URL) {
+        runExport(onlyFiles: [url])
+    }
+
+    private func runExport(onlyFiles: [URL]?) {
         guard let inputFolder, !photos.isEmpty, !isExporting else { return }
 
+        let targets = allTargetSpecs
+        let fileCount = onlyFiles?.count ?? photos.count
+        guard fileCount > 0 else { return }
+
         errorMessage = nil
-        lastSummary = nil
+        lastMultiSummary = nil
         isExporting = true
         exportCompleted = 0
-        exportTotal = photos.count
+        exportTotal = fileCount * targets.count
+        currentExportTargetName = targets.first?.preset.name ?? ""
         currentExportFile = ""
 
-        let config = currentConfig
         let processor = batchProcessor
 
         exportTask = Task { @MainActor [weak self] in
             guard let viewModel = self else { return }
             do {
-                let summary = try await processor.processFolder(at: inputFolder, config: config) { [weak viewModel] progress in
+                let summary = try await processor.processFolderMultiTarget(
+                    at: inputFolder,
+                    targets: targets,
+                    onlyFiles: onlyFiles
+                ) { [weak viewModel] progress in
                     Task { @MainActor in
                         viewModel?.exportCompleted = progress.completed
                         viewModel?.exportTotal = progress.total
+                        viewModel?.currentExportTargetName = progress.currentTargetName
                         viewModel?.currentExportFile = progress.currentFileName
                     }
                 }
                 viewModel.isExporting = false
-                viewModel.lastSummary = summary
+                viewModel.lastMultiSummary = summary
             } catch is CancellationError {
                 viewModel.isExporting = false
             } catch {
@@ -318,7 +695,18 @@ final class AppViewModel {
     }
 
     func revealOutputInFinder() {
-        guard let url = lastSummary?.outputFolder ?? outputFolderURL else { return }
+        if let folders = lastMultiSummary?.outputFolders.filter({ FileManager.default.fileExists(atPath: $0.path) }),
+           !folders.isEmpty {
+            NSWorkspace.shared.activateFileViewerSelecting(folders)
+            return
+        }
+        guard let url = outputFolderURL else { return }
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    func revealOriginalInFinder(_ url: URL) {
         if FileManager.default.fileExists(atPath: url.path) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }

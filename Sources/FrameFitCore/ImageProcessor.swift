@@ -10,6 +10,7 @@ public struct ImageMetadataSummary: Sendable {
     public let orientation: UInt32
     public let colorProfileName: String?
     public let fileSize: Int64
+    public let shotInfo: ExifShotInfo
 }
 
 public final class ImageProcessor: Sendable {
@@ -42,11 +43,25 @@ public final class ImageProcessor: Sendable {
             height: orientedH,
             orientation: orientation,
             colorProfileName: profileName,
-            fileSize: fileSize
+            fileSize: fileSize,
+            shotInfo: ExifExtractor.extract(from: props)
         )
     }
 
-    /// Processes a single image file and writes the resulting JPEG to `destinationURL`.
+    /// Resolves the output slide URLs for a single file (1 URL normally, or `_01`, `_02`, `_03` when split).
+    public static func slideOutputURLs(for baseDestinationURL: URL, slideCount: Int) -> [URL] {
+        guard slideCount > 1 else { return [baseDestinationURL] }
+        let dir = baseDestinationURL.deletingLastPathComponent()
+        let ext = baseDestinationURL.pathExtension
+        let stem = baseDestinationURL.deletingPathExtension().lastPathComponent
+        return (1...slideCount).map { idx in
+            let suffix = String(format: "_%02d", idx)
+            return dir.appendingPathComponent("\(stem)\(suffix).\(ext)", isDirectory: false)
+        }
+    }
+
+    /// Processes a single image file and writes the resulting output(s) to `destinationURL`
+    /// (or `<stem>_01.<ext>`, `<stem>_02.<ext>`, ... when Seamless Carousel Split is enabled).
     public func processFile(
         at sourceURL: URL,
         to destinationURL: URL,
@@ -54,18 +69,24 @@ public final class ImageProcessor: Sendable {
     ) throws -> ImageProcessResult {
         let startTime = CFAbsoluteTimeGetCurrent()
         let sourceSize = (try? FileManager.default.attributesOfItem(atPath: sourceURL.path)[.size] as? Int64) ?? 0
+        let slideCount = config.carouselSplit.isEnabled ? config.carouselSplit.slideCount.rawValue : 1
+        let targetURLs = Self.slideOutputURLs(for: destinationURL, slideCount: slideCount)
 
-        if config.skipExisting, FileManager.default.fileExists(atPath: destinationURL.path) {
+        if config.skipExisting,
+           targetURLs.allSatisfy({ FileManager.default.fileExists(atPath: $0.path) }) {
             let meta = try inspectImage(at: sourceURL)
             let layout = try LayoutCalculator.calculate(
                 sourceWidth: meta.width,
                 sourceHeight: meta.height,
                 config: config
             )
-            let existingSize = (try? FileManager.default.attributesOfItem(atPath: destinationURL.path)[.size] as? Int64) ?? 0
+            let existingSize = targetURLs.reduce(Int64(0)) { acc, url in
+                acc + ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0)
+            }
             return ImageProcessResult(
                 sourceURL: sourceURL,
-                outputURL: destinationURL,
+                outputURL: targetURLs[0],
+                outputURLs: targetURLs,
                 layout: layout,
                 sourceFileSize: sourceSize,
                 outputFileSize: existingSize,
@@ -75,21 +96,57 @@ public final class ImageProcessor: Sendable {
         }
 
         let rendered = try renderImage(from: sourceURL, config: config)
-        try writeOutput(
-            cgImage: rendered.cgImage,
-            sourceProperties: rendered.sourceProperties,
-            layout: rendered.layout,
-            to: destinationURL,
-            config: config
-        )
 
-        let outputSize = (try? FileManager.default.attributesOfItem(atPath: destinationURL.path)[.size] as? Int64) ?? 0
+        if slideCount > 1 {
+            let slideW = rendered.layout.slideWidth
+            let slideH = rendered.layout.canvasHeight
+            let perSlideLayout = LayoutPlan(
+                sourceWidth: rendered.layout.sourceWidth,
+                sourceHeight: rendered.layout.sourceHeight,
+                canvasWidth: slideW,
+                canvasHeight: slideH,
+                imageWidth: slideW,
+                imageHeight: slideH,
+                offsetX: 0,
+                offsetY: 0,
+                paddedForAspectRatio: rendered.layout.paddedForAspectRatio,
+                footerHeight: rendered.layout.footerHeight,
+                slideCount: 1
+            )
+
+            for idx in 0..<slideCount {
+                let sliceRect = CGRect(x: idx * slideW, y: 0, width: slideW, height: slideH)
+                guard let slice = rendered.cgImage.cropping(to: sliceRect) else {
+                    throw FrameFitError.bufferAllocationFailed
+                }
+                try writeOutput(
+                    cgImage: slice,
+                    sourceProperties: rendered.sourceProperties,
+                    layout: perSlideLayout,
+                    to: targetURLs[idx],
+                    config: config
+                )
+            }
+        } else {
+            try writeOutput(
+                cgImage: rendered.cgImage,
+                sourceProperties: rendered.sourceProperties,
+                layout: rendered.layout,
+                to: targetURLs[0],
+                config: config
+            )
+        }
+
+        let totalOutputSize = targetURLs.reduce(Int64(0)) { acc, url in
+            acc + ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int64) ?? 0)
+        }
         return ImageProcessResult(
             sourceURL: sourceURL,
-            outputURL: destinationURL,
+            outputURL: targetURLs[0],
+            outputURLs: targetURLs,
             layout: rendered.layout,
             sourceFileSize: sourceSize,
-            outputFileSize: outputSize,
+            outputFileSize: totalOutputSize,
             durationSeconds: CFAbsoluteTimeGetCurrent() - startTime,
             skipped: false
         )
@@ -185,10 +242,15 @@ public final class ImageProcessor: Sendable {
         let renderLayout: LayoutPlan
         if let cap = previewScaleCap, max(fullLayout.canvasWidth, fullLayout.canvasHeight) > cap {
             let factor = Double(cap) / Double(max(fullLayout.canvasWidth, fullLayout.canvasHeight))
-            let cw = max(1, Int(round(Double(fullLayout.canvasWidth) * factor)))
+            let slides = fullLayout.slideCount
+            let rawCW = max(slides, Int(round(Double(fullLayout.canvasWidth) * factor)))
+            let cw = max(slides, (rawCW / slides) * slides)
             let ch = max(1, Int(round(Double(fullLayout.canvasHeight) * factor)))
             let iw = max(1, min(cw, Int(round(Double(fullLayout.imageWidth) * factor))))
             let ih = max(1, min(ch, Int(round(Double(fullLayout.imageHeight) * factor))))
+            let ox = min(cw - iw, max(0, Int(round(Double(fullLayout.offsetX) * factor))))
+            let oy = min(ch - ih, max(0, Int(round(Double(fullLayout.offsetY) * factor))))
+            let fh = max(0, Int(round(Double(fullLayout.footerHeight) * factor)))
             renderLayout = LayoutPlan(
                 sourceWidth: fullLayout.sourceWidth,
                 sourceHeight: fullLayout.sourceHeight,
@@ -196,20 +258,31 @@ public final class ImageProcessor: Sendable {
                 canvasHeight: ch,
                 imageWidth: iw,
                 imageHeight: ih,
-                offsetX: (cw - iw) / 2,
-                offsetY: (ch - ih) / 2,
-                paddedForAspectRatio: fullLayout.paddedForAspectRatio
+                offsetX: ox,
+                offsetY: oy,
+                paddedForAspectRatio: fullLayout.paddedForAspectRatio,
+                footerHeight: fh,
+                slideCount: slides
             )
         } else {
             renderLayout = fullLayout
         }
 
+        // 3b. For Full-Bleed Carousel Split, center-crop linear float buffer to exact strip aspect before Lanczos5
+        var scaleSourceBuffer = linearBuffer
+        if config.carouselSplit.isEnabled && config.carouselSplit.fit == .fillEdgeToEdge {
+            scaleSourceBuffer = centerCroppedSubBuffer(
+                of: linearBuffer,
+                targetAspect: Double(renderLayout.imageWidth) / Double(max(1, renderLayout.imageHeight))
+            )
+        }
+
         // 4. Linear-light Lanczos5 resampling (kvImageHighQualityResampling)
         var resizedLinear: vImage_Buffer
-        if renderLayout.imageWidth != orientedW || renderLayout.imageHeight != orientedH {
+        if renderLayout.imageWidth != Int(scaleSourceBuffer.width) || renderLayout.imageHeight != Int(scaleSourceBuffer.height) {
             resizedLinear = try allocateFloatBuffer(width: renderLayout.imageWidth, height: renderLayout.imageHeight)
             let err = vImageScale_ARGBFFFF(
-                &linearBuffer,
+                &scaleSourceBuffer,
                 &resizedLinear,
                 nil,
                 vImage_Flags(kvImageHighQualityResampling)
@@ -218,6 +291,11 @@ public final class ImageProcessor: Sendable {
                 free(resizedLinear.data)
                 throw FrameFitError.vImageError(Int(err), "Lanczos5 linear resampling")
             }
+            free(linearBuffer.data)
+            linearBufferOwned = false
+        } else if scaleSourceBuffer.data != linearBuffer.data || scaleSourceBuffer.width != linearBuffer.width || scaleSourceBuffer.height != linearBuffer.height {
+            // Copy cropped sub-region into owned buffer
+            resizedLinear = try copyFloatSubBuffer(scaleSourceBuffer)
             free(linearBuffer.data)
             linearBufferOwned = false
         } else {
@@ -249,13 +327,45 @@ public final class ImageProcessor: Sendable {
             applyLuminanceUnsharpMask(to: &perceptualFloat, params: sharpParams)
         }
 
-        // 7. Quantize to 8-bit sRGB with subtle TPDF dithering + composite centered on border canvas
-        let finalCGImage = try buildFinalCGImage(
-            from: perceptualFloat,
-            layout: renderLayout,
-            borderColor: config.borderColor,
-            colorSpace: targetOutputSpace
-        )
+        // 7. Quantize to 8-bit sRGB with subtle TPDF dithering + composite on solid border or EXIF frame
+        let finalCGImage: CGImage
+        if config.exifFrame.isEnabled {
+            let foregroundOnlyLayout = LayoutPlan(
+                sourceWidth: renderLayout.sourceWidth,
+                sourceHeight: renderLayout.sourceHeight,
+                canvasWidth: renderLayout.imageWidth,
+                canvasHeight: renderLayout.imageHeight,
+                imageWidth: renderLayout.imageWidth,
+                imageHeight: renderLayout.imageHeight,
+                offsetX: 0,
+                offsetY: 0,
+                paddedForAspectRatio: false,
+                footerHeight: 0,
+                slideCount: 1
+            )
+            let sharpForeground = try buildFinalCGImage(
+                from: perceptualFloat,
+                layout: foregroundOnlyLayout,
+                borderColor: config.borderColor,
+                colorSpace: targetOutputSpace
+            )
+            let shotInfo = ExifExtractor.extract(from: sourceProperties)
+            finalCGImage = try ExifFrameRenderer.render(
+                foregroundImage: sharpForeground,
+                layout: renderLayout,
+                shotInfo: shotInfo,
+                style: config.exifFrame,
+                borderColor: config.borderColor,
+                colorSpace: targetOutputSpace
+            )
+        } else {
+            finalCGImage = try buildFinalCGImage(
+                from: perceptualFloat,
+                layout: renderLayout,
+                borderColor: config.borderColor,
+                colorSpace: targetOutputSpace
+            )
+        }
 
         return RenderedOutput(
             cgImage: finalCGImage,
@@ -265,6 +375,50 @@ public final class ImageProcessor: Sendable {
     }
 
     // MARK: - Buffer Helpers
+
+    /// Returns a zero-copy vImage_Buffer view centered inside `source` matching `targetAspect`.
+    private func centerCroppedSubBuffer(of source: vImage_Buffer, targetAspect: Double) -> vImage_Buffer {
+        let srcW = Int(source.width)
+        let srcH = Int(source.height)
+        let srcAspect = Double(srcW) / Double(max(1, srcH))
+
+        let cropW: Int
+        let cropH: Int
+        if srcAspect > targetAspect {
+            // Source is wider than target strip -> crop left & right evenly
+            cropH = srcH
+            cropW = max(1, min(srcW, Int(round(Double(srcH) * targetAspect))))
+        } else {
+            // Source is taller than target strip -> crop top & bottom evenly
+            cropW = srcW
+            cropH = max(1, min(srcH, Int(round(Double(srcW) / targetAspect))))
+        }
+
+        let startX = (srcW - cropW) / 2
+        let startY = (srcH - cropH) / 2
+        let byteOffset = startY * source.rowBytes + startX * 16 // 4 floats * 4 bytes per pixel
+        return vImage_Buffer(
+            data: source.data.advanced(by: byteOffset),
+            height: vImagePixelCount(cropH),
+            width: vImagePixelCount(cropW),
+            rowBytes: source.rowBytes
+        )
+    }
+
+    private func copyFloatSubBuffer(_ source: vImage_Buffer) throws -> vImage_Buffer {
+        let w = Int(source.width)
+        let h = Int(source.height)
+        let dst = try allocateFloatBuffer(width: w, height: h)
+        let copyBytesPerRow = w * 16
+        for y in 0..<h {
+            memcpy(
+                dst.data.advanced(by: y * dst.rowBytes),
+                source.data.advanced(by: y * source.rowBytes),
+                copyBytesPerRow
+            )
+        }
+        return dst
+    }
 
     private func floatBitmapInfo() -> CGBitmapInfo {
         CGBitmapInfo(

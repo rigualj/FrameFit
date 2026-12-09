@@ -32,10 +32,16 @@ struct FrameFitApp: App {
 
                 Divider()
 
-                Button("Export Folder") {
+                Button("Export All Photos") {
                     viewModel.startExport()
                 }
                 .keyboardShortcut("e", modifiers: .command)
+                .disabled(viewModel.photos.isEmpty || viewModel.isExporting)
+
+                Button(viewModel.selectedExportCount > 0 ? "Export Selected Photos" : "Export Current Photo") {
+                    viewModel.exportSelectedOrCurrent()
+                }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(viewModel.photos.isEmpty || viewModel.isExporting)
 
                 Button("Reveal Output in Finder") {

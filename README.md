@@ -57,6 +57,21 @@ framefit ~/Photos/Kyoto -p instagram-4x5 -b white -m 4
 # Lossless PNG export with High sharpening
 framefit ~/Photos/Kyoto -p instagram-4x5 -f png -s high
 
+# Blurred EXIF Frame with custom handle
+framefit ~/Photos/Kyoto -p instagram-4x5 --exif-frame --caption "@yourhandle"
+
+# Solid Gallery Mat EXIF Frame (Leica/Polaroid print look on gallery cream mat)
+framefit ~/Photos/Kyoto -p instagram-4x5 --exif-solid -b cream --caption "@yourhandle"
+
+# Seamless 2-slide carousel split for wide 3:2 or panoramic photos (_01.jpg, _02.jpg)
+framefit ~/Photos/Pano -p instagram-4x5 --split 2
+
+# Multi-target export: export one folder to Instagram, Reddit 4K, and Stories in one command
+framefit ~/Photos/Kyoto -p instagram-4x5,reddit-4096,stories-tiktok
+
+# Export just a single photo (or multiple specific photos) directly
+framefit ~/Photos/Kyoto/hero.jpg -p instagram-4x5 --split 2
+
 # Classic 1080x1350 carousel
 framefit ~/Photos/Kyoto -p 1080-4x5 -b white
 

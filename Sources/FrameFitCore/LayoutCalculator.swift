@@ -14,6 +14,31 @@ public enum LayoutCalculator {
         let srcAspect = Double(sourceWidth) / Double(sourceHeight)
         let marginFraction = min(max(config.galleryMarginPercent, 0.0), 0.25)
 
+        if config.carouselSplit.isEnabled {
+            return calculateCarouselSplit(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                srcAspect: srcAspect,
+                fitMode: config.fitMode,
+                split: config.carouselSplit,
+                marginFraction: marginFraction,
+                exifFrame: config.exifFrame,
+                allowUpscaling: config.allowUpscaling
+            )
+        }
+
+        if config.exifFrame.isEnabled {
+            return calculateExifFrame(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                srcAspect: srcAspect,
+                fitMode: config.fitMode,
+                marginFraction: marginFraction,
+                exifFrame: config.exifFrame,
+                allowUpscaling: config.allowUpscaling
+            )
+        }
+
         switch config.fitMode {
         case let .smartFit(targetWidth, minAspect, maxAspect):
             return calculateSmartFit(
@@ -187,6 +212,237 @@ public enum LayoutCalculator {
             offsetY: (canvasH - fitted.height) / 2,
             paddedForAspectRatio: paddedForAspect
         )
+    }
+
+    private static func exifFooterFraction(for exifFrame: ExifFrameStyle) -> Double {
+        let hasCaption = !(exifFrame.customCaption?.isEmpty ?? true)
+        if exifFrame.showLens && hasCaption {
+            return 0.185
+        } else if exifFrame.showLens || hasCaption {
+            return 0.165
+        } else {
+            return 0.145
+        }
+    }
+
+    private static func calculateCarouselSplit(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        srcAspect: Double,
+        fitMode: FitMode,
+        split: CarouselSplitConfig,
+        marginFraction: Double,
+        exifFrame: ExifFrameStyle,
+        allowUpscaling: Bool
+    ) -> LayoutPlan {
+        let slides = max(2, split.slideCount.rawValue)
+
+        let (slideW, slideH): (Int, Int) = switch fitMode {
+        case let .uniformCanvas(width, height):
+            (max(1, width), max(1, height))
+        case let .smartFit(targetWidth, minAspect, _):
+            (max(1, targetWidth), max(1, Int(round(Double(targetWidth) / max(0.5, minAspect)))))
+        case let .maxLongEdge(pixels):
+            (max(1, Int(round(Double(min(pixels, 1800)) * 0.8))), max(1, min(pixels, 1800)))
+        }
+
+        let stripW = slideW * slides
+        let stripH = slideH
+        let slideShort = Double(min(slideW, slideH))
+
+        let sidePad: Int
+        let topPad: Int
+        let bottomPad: Int
+        let footerH: Int
+
+        if exifFrame.isEnabled {
+            let sideFrac = max(0.052, marginFraction)
+            let topFrac = max(0.044, marginFraction)
+            sidePad = max(1, Int(round(Double(slideW) * sideFrac)))
+            topPad = max(1, Int(round(slideShort * topFrac)))
+            footerH = max(1, Int(round(slideShort * exifFooterFraction(for: exifFrame))))
+            bottomPad = footerH
+        } else if marginFraction > 0 {
+            let pad = max(1, Int(round(slideShort * marginFraction)))
+            sidePad = pad
+            topPad = pad
+            bottomPad = pad
+            footerH = 0
+        } else {
+            sidePad = 0
+            topPad = 0
+            bottomPad = 0
+            footerH = 0
+        }
+
+        let availW = max(1, stripW - 2 * sidePad)
+        let availH = max(1, stripH - topPad - bottomPad)
+
+        switch split.fit {
+        case .fillEdgeToEdge:
+            // Full-bleed across the continuous inner strip box (center-cropped to exact aspect)
+            return LayoutPlan(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                canvasWidth: stripW,
+                canvasHeight: stripH,
+                imageWidth: availW,
+                imageHeight: availH,
+                offsetX: sidePad,
+                offsetY: topPad,
+                paddedForAspectRatio: false,
+                footerHeight: footerH,
+                slideCount: slides
+            )
+
+        case .fitUncropped:
+            let fitted = fitSize(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                maxWidth: availW,
+                maxHeight: availH,
+                allowUpscaling: allowUpscaling
+            )
+            let offsetX = (stripW - fitted.width) / 2
+            let offsetY = topPad + (availH - fitted.height) / 2
+            return LayoutPlan(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                canvasWidth: stripW,
+                canvasHeight: stripH,
+                imageWidth: fitted.width,
+                imageHeight: fitted.height,
+                offsetX: offsetX,
+                offsetY: offsetY,
+                paddedForAspectRatio: abs(srcAspect - Double(stripW) / Double(stripH)) > 1e-3,
+                footerHeight: footerH,
+                slideCount: slides
+            )
+        }
+    }
+
+    private static func calculateExifFrame(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        srcAspect: Double,
+        fitMode: FitMode,
+        marginFraction: Double,
+        exifFrame: ExifFrameStyle,
+        allowUpscaling: Bool
+    ) -> LayoutPlan {
+        let sideFrac = max(0.052, marginFraction)
+        let topFrac = max(0.044, marginFraction)
+        let footerFrac = exifFooterFraction(for: exifFrame)
+
+        switch fitMode {
+        case let .uniformCanvas(width, height):
+            let canvasW = max(1, width)
+            let canvasH = max(1, height)
+            let shortEdge = Double(min(canvasW, canvasH))
+            let sidePad = max(1, Int(round(Double(canvasW) * sideFrac)))
+            let topPad = max(1, Int(round(shortEdge * topFrac)))
+            let footerH = max(1, Int(round(shortEdge * footerFrac)))
+
+            let availW = max(1, canvasW - 2 * sidePad)
+            let availH = max(1, canvasH - topPad - footerH)
+            let fitted = fitSize(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                maxWidth: availW,
+                maxHeight: availH,
+                allowUpscaling: allowUpscaling
+            )
+            let offsetX = (canvasW - fitted.width) / 2
+            let offsetY = topPad + (availH - fitted.height) / 2
+            let canvasAspect = Double(canvasW) / Double(canvasH)
+            let paddedForAspect = abs(srcAspect - canvasAspect) > 1e-3
+
+            return LayoutPlan(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                canvasWidth: canvasW,
+                canvasHeight: canvasH,
+                imageWidth: fitted.width,
+                imageHeight: fitted.height,
+                offsetX: offsetX,
+                offsetY: offsetY,
+                paddedForAspectRatio: paddedForAspect,
+                footerHeight: footerH
+            )
+
+        case let .smartFit(targetWidth, minAspect, maxAspect):
+            let minA = min(minAspect, maxAspect)
+            let maxA = max(minAspect, maxAspect)
+            let canvasW = max(1, targetWidth)
+            let sidePad = max(1, Int(round(Double(canvasW) * sideFrac)))
+            let topPad = max(1, Int(round(Double(canvasW) * topFrac)))
+            let footerH = max(1, Int(round(Double(canvasW) * footerFrac)))
+
+            let maxCanvasH = max(1, Int(round(Double(canvasW) / minA)))
+            let minCanvasH = max(1, Int(round(Double(canvasW) / maxA)))
+
+            let availW = max(1, canvasW - 2 * sidePad)
+            let tentativeImgW = allowUpscaling ? availW : min(sourceWidth, availW)
+            let tentativeImgH = max(1, Int(round(Double(tentativeImgW) / srcAspect)))
+            let idealCanvasH = topPad + tentativeImgH + footerH
+            let canvasH = min(max(idealCanvasH, minCanvasH), maxCanvasH)
+
+            let availH = max(1, canvasH - topPad - footerH)
+            let fitted = fitSize(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                maxWidth: availW,
+                maxHeight: availH,
+                allowUpscaling: allowUpscaling
+            )
+            let offsetX = (canvasW - fitted.width) / 2
+            let offsetY = topPad + (availH - fitted.height) / 2
+            let paddedForAspect = idealCanvasH != canvasH
+
+            return LayoutPlan(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                canvasWidth: canvasW,
+                canvasHeight: canvasH,
+                imageWidth: fitted.width,
+                imageHeight: fitted.height,
+                offsetX: offsetX,
+                offsetY: offsetY,
+                paddedForAspectRatio: paddedForAspect,
+                footerHeight: footerH
+            )
+
+        case let .maxLongEdge(pixels):
+            let maxEdge = max(1, pixels)
+            // Solve cleanly so the final framed canvas long edge stays within `maxEdge`
+            let sidePad = max(1, Int(round(Double(maxEdge) * sideFrac * 0.85)))
+            let topPad = max(1, Int(round(Double(maxEdge) * topFrac * 0.85)))
+            let footerH = max(1, Int(round(Double(maxEdge) * footerFrac * 0.85)))
+            let availW = max(1, maxEdge - 2 * sidePad)
+            let availH = max(1, maxEdge - topPad - footerH)
+            let fitted = fitSize(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                maxWidth: availW,
+                maxHeight: availH,
+                allowUpscaling: allowUpscaling
+            )
+            let canvasW = fitted.width + 2 * sidePad
+            let canvasH = topPad + fitted.height + footerH
+
+            return LayoutPlan(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                canvasWidth: canvasW,
+                canvasHeight: canvasH,
+                imageWidth: fitted.width,
+                imageHeight: fitted.height,
+                offsetX: sidePad,
+                offsetY: topPad,
+                paddedForAspectRatio: false,
+                footerHeight: footerH
+            )
+        }
     }
 
     private static func fitSize(
