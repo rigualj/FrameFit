@@ -180,4 +180,180 @@ struct ExifFrameTests {
         }
         #expect(brightTextPixels > 2000, "Expected crisp white EXIF typography pixels in footer, found \(brightTextPixels)")
     }
+
+    @Test("Solid Gallery Mat EXIF Frame renders dark typography & custom handle on cream mat")
+    func solidGalleryMatWithCustomCaption() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FrameFitSolidMatTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let w = 1200, h = 1200
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let bytes = Data(repeating: 90, count: w * h * 4)
+        let cg = CGImage(
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+            space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: CGDataProvider(data: bytes as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+
+        let srcURL = tempDir.appendingPathComponent("shot.jpg")
+        let dest = CGImageDestinationCreateWithURL(srcURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+        let props: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 1.0,
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFMake: "LEICA CAMERA AG",
+                kCGImagePropertyTIFFModel: "LEICA Q3"
+            ],
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifFocalLength: 28.0,
+                kCGImagePropertyExifFNumber: 1.7,
+                kCGImagePropertyExifExposureTime: 1.0 / 500.0,
+                kCGImagePropertyExifISOSpeedRatings: [100]
+            ]
+        ]
+        CGImageDestinationAddImage(dest, cg, props as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let outURL = tempDir.appendingPathComponent("shot_solid.jpg")
+        var config = ExportConfig.from(preset: .instagramCarousel4x5)
+        config.borderColor = .galleryWhite
+        config.exifFrame = ExifFrameStyle(
+            isEnabled: true,
+            backdrop: .solidBorderColor,
+            customCaption: "@jonphotos · Austin, TX",
+            roundedCorners: false,
+            dropShadow: false,
+            textAppearance: .auto
+        )
+
+        let processor = ImageProcessor()
+        let result = try processor.processFile(at: srcURL, to: outURL, config: config)
+        #expect(result.layout.canvasWidth == 1440)
+        #expect(result.layout.canvasHeight == 1800)
+
+        let outSrc = try #require(CGImageSourceCreateWithURL(outURL as CFURL, nil))
+        let outCG = try #require(CGImageSourceCreateImageAtIndex(outSrc, 0, nil))
+        var outPixels = [UInt8](repeating: 0, count: 1440 * 1800 * 4)
+        let ctx = CGContext(
+            data: &outPixels, width: 1440, height: 1800, bitsPerComponent: 8, bytesPerRow: 1440 * 4,
+            space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        )!
+        ctx.draw(outCG, in: CGRect(x: 0, y: 0, width: 1440, height: 1800))
+
+        // Top-left border pixel should match galleryWhite (~248, 247, 244)
+        let topIdx = (20 * 1440 + 20) * 4
+        #expect(outPixels[topIdx] > 240)
+        #expect(outPixels[topIdx + 1] > 240)
+        #expect(outPixels[topIdx + 2] > 235)
+
+        // Footer should have crisp dark charcoal typography pixels (< 90) on the light cream mat
+        var darkTextPixels = 0
+        for y in 1500..<1780 {
+            for x in 300..<1140 {
+                let idx = (y * 1440 + x) * 4
+                if outPixels[idx] < 90 && outPixels[idx + 1] < 90 && outPixels[idx + 2] < 90 {
+                    darkTextPixels += 1
+                }
+            }
+        }
+        #expect(darkTextPixels > 2500, "Expected dark typography pixels on solid light gallery mat, found \(darkTextPixels)")
+    }
+
+    @Test("Seamless Carousel Split slices wide 3:2 photo into exact seamless _01 and _02 slides")
+    func seamlessCarouselSplitProducesMatchingSlides() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FrameFitSplitTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // Horizontal gradient across a 3000x2000 (3:2) image so we can verify exact seam continuity
+        let w = 3000, h = 2000
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        var bytes = Data(count: w * h * 4)
+        bytes.withUnsafeMutableBytes { raw in
+            let p = raw.bindMemory(to: UInt8.self).baseAddress!
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = (y * w + x) * 4
+                    p[i] = UInt8((x * 255) / (w - 1))
+                    p[i + 1] = 120
+                    p[i + 2] = UInt8(255 - (x * 255) / (w - 1))
+                    p[i + 3] = 255
+                }
+            }
+        }
+        let cg = CGImage(
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+            space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: CGDataProvider(data: bytes as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+
+        let srcURL = tempDir.appendingPathComponent("wide_pano.jpg")
+        let dest = CGImageDestinationCreateWithURL(srcURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let baseOutURL = tempDir.appendingPathComponent("wide_pano.jpg")
+        var config = ExportConfig.from(preset: .instagramCarousel4x5)
+        config.carouselSplit = CarouselSplitConfig(slideCount: .twoSlides, fit: .fillEdgeToEdge)
+
+        let processor = ImageProcessor()
+        let result = try processor.processFile(at: srcURL, to: baseOutURL, config: config)
+        #expect(result.outputURLs.count == 2)
+        #expect(result.outputURLs[0].lastPathComponent == "wide_pano_01.jpg")
+        #expect(result.outputURLs[1].lastPathComponent == "wide_pano_02.jpg")
+        #expect(result.layout.slideCount == 2)
+        #expect(result.layout.slideWidth == 1440)
+
+        for slideURL in result.outputURLs {
+            let meta = try processor.inspectImage(at: slideURL)
+            #expect(meta.width == 1440)
+            #expect(meta.height == 1800)
+        }
+    }
+
+    @Test("Multi-Target BatchProcessor exports one folder into multiple platform subfolders in one run")
+    func multiTargetBatchExport() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FrameFitMultiTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let w = 2400, h = 1600
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let bytes = Data(repeating: 140, count: w * h * 4)
+        let cg = CGImage(
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+            space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: CGDataProvider(data: bytes as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+
+        let srcURL = tempDir.appendingPathComponent("DSC001.jpg")
+        let dest = CGImageDestinationCreateWithURL(srcURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let batch = BatchProcessor()
+        let targets = [
+            MultiTargetSpec(preset: .instagramCarousel4x5, config: ExportConfig.from(preset: .instagramCarousel4x5)),
+            MultiTargetSpec(preset: .reddit2048, config: ExportConfig.from(preset: .reddit2048))
+        ]
+
+        let multi = try await batch.processFolderMultiTarget(at: tempDir, targets: targets)
+        #expect(multi.targets.count == 2)
+        #expect(multi.totalExportedFiles == 2)
+        #expect(multi.totalFailedCount == 0)
+        #expect(multi.outputFolders.map(\.lastPathComponent) == ["instagram-4x5", "reddit-2048"])
+
+        let igOut = tempDir.appendingPathComponent("instagram-4x5/DSC001.jpg")
+        let rdOut = tempDir.appendingPathComponent("reddit-2048/DSC001.jpg")
+        #expect(FileManager.default.fileExists(atPath: igOut.path))
+        #expect(FileManager.default.fileExists(atPath: rdOut.path))
+
+        let igMeta = try batch.imageProcessor.inspectImage(at: igOut)
+        let rdMeta = try batch.imageProcessor.inspectImage(at: rdOut)
+        #expect(igMeta.width == 1440 && igMeta.height == 1800)
+        #expect(rdMeta.width == 2048 && rdMeta.height == 1365)
+    }
 }

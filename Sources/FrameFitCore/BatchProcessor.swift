@@ -155,4 +155,56 @@ public final class BatchProcessor: Sendable {
             totalDurationSeconds: CFAbsoluteTimeGetCurrent() - startTime
         )
     }
+
+    /// Exports `inputFolder` across multiple platform targets sequentially (with per-target parallel workers),
+    /// writing each target into its own subfolder and emitting unified progress.
+    public func processFolderMultiTarget(
+        at inputFolder: URL,
+        targets: [MultiTargetSpec],
+        maxConcurrency: Int? = nil,
+        onProgress: (@Sendable (MultiBatchProgress) -> Void)? = nil
+    ) async throws -> MultiBatchSummary {
+        let startTime = CFAbsoluteTimeGetCurrent()
+        guard let firstTarget = targets.first else {
+            throw FrameFitError.inputFolderNotFound(inputFolder)
+        }
+
+        let files = try discoverImages(
+            in: inputFolder,
+            includeAllImageFormats: firstTarget.config.includeAllImageFormats
+        )
+        guard !files.isEmpty else {
+            throw FrameFitError.noMatchingImagesFound(inputFolder)
+        }
+
+        let totalSteps = files.count * targets.count
+        var targetResults: [MultiBatchSummary.TargetResult] = []
+        targetResults.reserveCapacity(targets.count)
+
+        for (targetIndex, spec) in targets.enumerated() {
+            try Task.checkCancellation()
+            let baseCompleted = targetIndex * files.count
+            let targetName = spec.preset.name
+
+            let summary = try await processFolder(
+                at: inputFolder,
+                config: spec.config,
+                maxConcurrency: maxConcurrency
+            ) { progress in
+                onProgress?(MultiBatchProgress(
+                    completed: baseCompleted + progress.completed,
+                    total: totalSteps,
+                    currentTargetName: targetName,
+                    currentFileName: progress.currentFileName
+                ))
+            }
+            targetResults.append(MultiBatchSummary.TargetResult(preset: spec.preset, summary: summary))
+        }
+
+        return MultiBatchSummary(
+            inputFolder: inputFolder,
+            targets: targetResults,
+            totalDurationSeconds: CFAbsoluteTimeGetCurrent() - startTime
+        )
+    }
 }

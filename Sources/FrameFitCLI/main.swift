@@ -17,7 +17,7 @@ struct FrameFitCLI {
         }
 
         if args.first == "--version" || args.first == "-v" {
-            print("framefit 1.0.0")
+            print("framefit 1.1.0")
             return
         }
 
@@ -36,8 +36,7 @@ struct FrameFitCLI {
 
     struct ParsedCommand {
         let inputFolder: URL
-        let preset: PlatformPreset
-        let config: ExportConfig
+        let targets: [MultiTargetSpec]
         let dryRun: Bool
         let quiet: Bool
     }
@@ -64,11 +63,12 @@ struct FrameFitCLI {
 
     static func parseArguments(_ args: [String]) throws -> ParsedCommand {
         var folderPath: String?
-        var preset = PlatformPreset.instagramSmart
+        var presets: [PlatformPreset] = []
         var customSubfolder: String?
         var borderColor = BorderColor.pureWhite
         var marginPercent: Double?
         var exifFrame = ExifFrameStyle.disabled
+        var carouselSplit = CarouselSplitConfig.off
         var outputFormat: OutputFormat?
         var qualityPercent: Double?
         var sharpening = SharpeningLevel.medium
@@ -91,12 +91,20 @@ struct FrameFitCLI {
         while i < args.count {
             let arg = args[i]
             switch arg {
-            case "-p", "--preset":
+            case "-p", "--preset", "--presets":
                 let val = try nextValue(for: arg)
-                guard let found = PlatformPreset.find(id: val) else {
-                    throw CLIError.invalidValue(arg, "'\(val)'. Run `framefit presets` to see available presets.")
+                let tokens = val.split(separator: ",").map { String($0).trimmingCharacters(in: .whitespacesAndNewlines) }
+                guard !tokens.isEmpty else {
+                    throw CLIError.invalidValue(arg, "empty preset value")
                 }
-                preset = found
+                for token in tokens {
+                    guard let found = PlatformPreset.find(id: token) else {
+                        throw CLIError.invalidValue(arg, "'\(token)'. Run `framefit presets` to see available presets.")
+                    }
+                    if !presets.contains(found) {
+                        presets.append(found)
+                    }
+                }
 
             case "-o", "--subfolder":
                 customSubfolder = try nextValue(for: arg)
@@ -159,6 +167,25 @@ struct FrameFitCLI {
             case "--exif-frame", "--blur-frame":
                 exifFrame.isEnabled = true
 
+            case "--exif-solid":
+                exifFrame.isEnabled = true
+                exifFrame.backdrop = .solidBorderColor
+                exifFrame.roundedCorners = false
+                exifFrame.dropShadow = false
+
+            case "--exif-backdrop":
+                let val = try nextValue(for: arg)
+                guard let backdrop = ExifFrameBackdrop.parse(val) else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Use blur or solid.")
+                }
+                exifFrame.isEnabled = true
+                exifFrame.backdrop = backdrop
+
+            case "--caption", "--handle":
+                let val = try nextValue(for: arg)
+                exifFrame.isEnabled = true
+                exifFrame.customCaption = val
+
             case "--exif-no-lens":
                 exifFrame.isEnabled = true
                 exifFrame.showLens = false
@@ -194,6 +221,23 @@ struct FrameFitCLI {
             case "--exif-no-shadow":
                 exifFrame.isEnabled = true
                 exifFrame.dropShadow = false
+
+            case "--split":
+                let val = try nextValue(for: arg)
+                guard let count = CarouselSplitCount.parse(val) else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Use off, 2, or 3.")
+                }
+                carouselSplit.slideCount = count
+
+            case "--split-fit":
+                let val = try nextValue(for: arg)
+                guard let fit = CarouselSplitFit.parse(val) else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Use fill or fit.")
+                }
+                carouselSplit.fit = fit
+                if !carouselSplit.isEnabled {
+                    carouselSplit.slideCount = .twoSlides
+                }
 
             case "--copyright":
                 copyrightOverride = try nextValue(for: arg)
@@ -232,28 +276,37 @@ struct FrameFitCLI {
             throw CLIError.missingFolder
         }
 
+        if presets.isEmpty {
+            presets = [.instagramSmart]
+        }
+
         let expandedPath = NSString(string: rawPath).expandingTildeInPath
         let inputURL = URL(fileURLWithPath: expandedPath).standardizedFileURL
 
-        var config = ExportConfig.from(preset: preset)
-        if let customSubfolder { config.subfolderName = customSubfolder }
-        config.borderColor = borderColor
-        if let marginPercent { config.galleryMarginPercent = marginPercent }
-        config.exifFrame = exifFrame
-        if let outputFormat { config.outputFormat = outputFormat }
-        if let qualityPercent { config.jpegQuality = qualityPercent }
-        config.sharpening = sharpening
-        config.metadataPolicy = metadataPolicy
-        config.copyrightOverride = copyrightOverride
-        config.allowUpscaling = allowUpscaling
-        config.skipExisting = skipExisting
-        config.includeAllImageFormats = includeAllFormats
-        config.convertToSRGB = convertToSRGB
+        let targets: [MultiTargetSpec] = presets.map { preset in
+            var config = ExportConfig.from(preset: preset)
+            if presets.count == 1, let customSubfolder {
+                config.subfolderName = customSubfolder
+            }
+            config.borderColor = borderColor
+            if let marginPercent { config.galleryMarginPercent = marginPercent }
+            config.exifFrame = exifFrame
+            config.carouselSplit = carouselSplit
+            if let outputFormat { config.outputFormat = outputFormat }
+            if let qualityPercent { config.jpegQuality = qualityPercent }
+            config.sharpening = sharpening
+            config.metadataPolicy = metadataPolicy
+            config.copyrightOverride = copyrightOverride
+            config.allowUpscaling = allowUpscaling
+            config.skipExisting = skipExisting
+            config.includeAllImageFormats = includeAllFormats
+            config.convertToSRGB = convertToSRGB
+            return MultiTargetSpec(preset: preset, config: config)
+        }
 
         return ParsedCommand(
             inputFolder: inputURL,
-            preset: preset,
-            config: config,
+            targets: targets,
             dryRun: dryRun,
             quiet: quiet
         )
@@ -261,94 +314,131 @@ struct FrameFitCLI {
 
     static func runExport(_ cmd: ParsedCommand) async throws {
         let batch = BatchProcessor()
-        let outputFolder = batch.outputFolderURL(for: cmd.inputFolder, subfolderName: cmd.config.subfolderName)
+        var anyFailures = false
 
-        if !cmd.quiet {
-            print("FrameFit · \(cmd.preset.name)")
-            print("  Source : \(cmd.inputFolder.path)")
-            print("  Output : \(outputFolder.path)")
-            if cmd.config.exifFrame.isEnabled {
-                let lensLabel = cmd.config.exifFrame.showLens ? "camera + lens + EXIF" : "camera + EXIF"
-                print("  Frame  : Blurred EXIF Frame (\(lensLabel) · text: \(cmd.config.exifFrame.textAppearance.displayName))")
-            } else {
-                let marginLabel = cmd.config.galleryMarginPercent > 0
-                    ? String(format: "%.1f%% gallery mat", cmd.config.galleryMarginPercent * 100)
-                    : "none"
-                print("  Border : \(cmd.config.borderColor.hexString) (margin: \(marginLabel))")
-            }
-            let formatLabel: String = switch cmd.config.outputFormat {
-            case .jpegFullChroma: "JPEG 4:4:4 (Full Chroma)"
-            case .jpegBalanced: "JPEG 4:2:0 (\(Int(round(cmd.config.jpegQuality * 100)))%)"
-            case .pngLossless: "PNG (Lossless)"
-            }
-            print("  Engine : Linear-light Lanczos5 · \(cmd.config.convertToSRGB ? "sRGB ICC" : "Original Profile") · Sharpen: \(cmd.config.sharpening.displayName) · \(formatLabel)")
-            print("")
-        }
+        for (index, target) in cmd.targets.enumerated() {
+            let outputFolder = batch.outputFolderURL(for: cmd.inputFolder, subfolderName: target.config.subfolderName)
 
-        if cmd.dryRun {
-            let files = try batch.discoverImages(
-                in: cmd.inputFolder,
-                includeAllImageFormats: cmd.config.includeAllImageFormats
-            )
-            guard !files.isEmpty else {
-                throw FrameFitError.noMatchingImagesFound(cmd.inputFolder)
-            }
-
-            print("Dry run (\(files.count) images):")
-            for url in files {
-                let meta = try batch.imageProcessor.inspectImage(at: url)
-                let layout = try LayoutCalculator.calculate(
-                    sourceWidth: meta.width,
-                    sourceHeight: meta.height,
-                    config: cmd.config
-                )
-                let borderNote = layout.hasBorders
-                    ? " [bordered: photo \(layout.imageWidth)x\(layout.imageHeight)]"
-                    : ""
-                print("  \(url.lastPathComponent): \(meta.width)x\(meta.height) -> \(layout.canvasWidth)x\(layout.canvasHeight)\(borderNote)")
-            }
-            return
-        }
-
-        let summary = try await batch.processFolder(at: cmd.inputFolder, config: cmd.config) { progress in
-            guard !cmd.quiet else { return }
-            if let res = progress.latestResult {
-                let status: String
-                if res.skipped {
-                    status = "skipped (exists)"
+            if !cmd.quiet {
+                if cmd.targets.count > 1 {
+                    if index > 0 { print("") }
+                    print("[\(index + 1)/\(cmd.targets.count)] FrameFit · \(target.preset.name)")
                 } else {
-                    let borderNote = res.layout.hasBorders ? " + border" : ""
-                    let sizeKB = Double(res.outputFileSize) / 1024.0
-                    status = String(
-                        format: "%dx%d -> %dx%d%@ (%.0f KB)",
-                        res.layout.sourceWidth,
-                        res.layout.sourceHeight,
-                        res.layout.canvasWidth,
-                        res.layout.canvasHeight,
-                        borderNote,
-                        sizeKB
-                    )
+                    print("FrameFit · \(target.preset.name)")
                 }
-                print("  [\(progress.completed)/\(progress.total)] \(progress.currentFileName) · \(status)")
-            } else if let fail = progress.latestFailure {
-                fputs("  [\(progress.completed)/\(progress.total)] FAILED \(fail.sourceURL.lastPathComponent): \(fail.errorDescription)\n", stderr)
+                print("  Source : \(cmd.inputFolder.path)")
+                print("  Output : \(outputFolder.path)")
+                if target.config.carouselSplit.isEnabled {
+                    print("  Split  : \(target.config.carouselSplit.slideCount.displayName) seamless (\(target.config.carouselSplit.fit.displayName))")
+                }
+                if target.config.exifFrame.isEnabled {
+                    let backdropName = target.config.exifFrame.backdrop == .blurredPhoto
+                        ? "Blurred Photo"
+                        : "Solid Mat (\(target.config.borderColor.hexString))"
+                    let captionNote = target.config.exifFrame.customCaption.map { " · caption: \"\($0)\"" } ?? ""
+                    print("  Frame  : EXIF Frame · \(backdropName) · text: \(target.config.exifFrame.textAppearance.displayName)\(captionNote)")
+                } else {
+                    let marginLabel = target.config.galleryMarginPercent > 0
+                        ? String(format: "%.1f%% gallery mat", target.config.galleryMarginPercent * 100)
+                        : "none"
+                    print("  Border : \(target.config.borderColor.hexString) (margin: \(marginLabel))")
+                }
+                let formatLabel: String = switch target.config.outputFormat {
+                case .jpegFullChroma: "JPEG 4:4:4 (Full Chroma)"
+                case .jpegBalanced: "JPEG 4:2:0 (\(Int(round(target.config.jpegQuality * 100)))%)"
+                case .pngLossless: "PNG (Lossless)"
+                }
+                print("  Engine : Linear-light Lanczos5 · \(target.config.convertToSRGB ? "sRGB ICC" : "Original Profile") · Sharpen: \(target.config.sharpening.displayName) · \(formatLabel)")
+                print("")
+            }
+
+            if cmd.dryRun {
+                let files = try batch.discoverImages(
+                    in: cmd.inputFolder,
+                    includeAllImageFormats: target.config.includeAllImageFormats
+                )
+                guard !files.isEmpty else {
+                    throw FrameFitError.noMatchingImagesFound(cmd.inputFolder)
+                }
+
+                print("Dry run (\(files.count) images):")
+                for url in files {
+                    let meta = try batch.imageProcessor.inspectImage(at: url)
+                    let layout = try LayoutCalculator.calculate(
+                        sourceWidth: meta.width,
+                        sourceHeight: meta.height,
+                        config: target.config
+                    )
+                    if layout.slideCount > 1 {
+                        print("  \(url.lastPathComponent): \(meta.width)x\(meta.height) -> \(layout.slideCount) × \(layout.slideWidth)x\(layout.canvasHeight) seamless slides")
+                    } else {
+                        let borderNote = layout.hasBorders
+                            ? " [bordered: photo \(layout.imageWidth)x\(layout.imageHeight)]"
+                            : ""
+                        print("  \(url.lastPathComponent): \(meta.width)x\(meta.height) -> \(layout.canvasWidth)x\(layout.canvasHeight)\(borderNote)")
+                    }
+                }
+                continue
+            }
+
+            let summary = try await batch.processFolder(at: cmd.inputFolder, config: target.config) { progress in
+                guard !cmd.quiet else { return }
+                if let res = progress.latestResult {
+                    let status: String
+                    if res.skipped {
+                        status = "skipped (exists)"
+                    } else if res.layout.slideCount > 1 {
+                        let sizeKB = Double(res.outputFileSize) / 1024.0
+                        status = String(
+                            format: "%dx%d -> %d slides (%dx%d each, %.0f KB total)",
+                            res.layout.sourceWidth,
+                            res.layout.sourceHeight,
+                            res.layout.slideCount,
+                            res.layout.slideWidth,
+                            res.layout.canvasHeight,
+                            sizeKB
+                        )
+                    } else {
+                        let borderNote = res.layout.hasBorders ? " + border" : ""
+                        let sizeKB = Double(res.outputFileSize) / 1024.0
+                        status = String(
+                            format: "%dx%d -> %dx%d%@ (%.0f KB)",
+                            res.layout.sourceWidth,
+                            res.layout.sourceHeight,
+                            res.layout.canvasWidth,
+                            res.layout.canvasHeight,
+                            borderNote,
+                            sizeKB
+                        )
+                    }
+                    print("  [\(progress.completed)/\(progress.total)] \(progress.currentFileName) · \(status)")
+                } else if let fail = progress.latestFailure {
+                    fputs("  [\(progress.completed)/\(progress.total)] FAILED \(fail.sourceURL.lastPathComponent): \(fail.errorDescription)\n", stderr)
+                }
+            }
+
+            if !cmd.quiet {
+                print("")
+                let filesLabel = summary.exportedFileCount != summary.processedCount
+                    ? "\(summary.processedCount) photos (\(summary.exportedFileCount) files)"
+                    : "\(summary.processedCount) exported"
+                print(String(
+                    format: "Done in %.2fs — %@ (%d with borders), %d skipped, %d failed.",
+                    summary.totalDurationSeconds,
+                    filesLabel,
+                    summary.borderedCount,
+                    summary.skippedCount,
+                    summary.failedCount
+                ))
+                print("Saved to: \(summary.outputFolder.path)")
+            }
+
+            if summary.failedCount > 0 {
+                anyFailures = true
             }
         }
 
-        if !cmd.quiet {
-            print("")
-            print(String(
-                format: "Done in %.2fs — %d exported (%d with borders), %d skipped, %d failed.",
-                summary.totalDurationSeconds,
-                summary.processedCount,
-                summary.borderedCount,
-                summary.skippedCount,
-                summary.failedCount
-            ))
-            print("Saved to: \(summary.outputFolder.path)")
-        }
-
-        if summary.failedCount > 0 {
+        if anyFailures {
             exit(1)
         }
     }
@@ -358,9 +448,9 @@ struct FrameFitCLI {
         for category in PlatformCategory.allCases {
             print("  \(category.rawValue)")
             for preset in PlatformPreset.builtIn where preset.category == category {
-                let idPadded = preset.id.padding(toLength: 18, withPad: " ", startingAt: 0)
+                let idPadded = preset.id.padding(toLength: 21, withPad: " ", startingAt: 0)
                 print("    \(idPadded) \(preset.dimensionsSummary)  (subfolder: \(preset.defaultSubfolder)/)")
-                print("    \(String(repeating: " ", count: 18)) \(preset.subtitle)")
+                print("    \(String(repeating: " ", count: 21)) \(preset.subtitle)")
             }
             print("")
         }
@@ -368,25 +458,39 @@ struct FrameFitCLI {
 
     static func printHelp() {
         print("""
-        FrameFit — Photographer-grade batch image resizer & border framing for social platforms
+        FrameFit — Photographer-grade batch image resizer & framing for social platforms
 
         USAGE:
           framefit <folder> [options]
           framefit presets
 
         OPTIONS:
-          -p, --preset <id>          Platform preset (default: instagram-smart [1440px])
+          -p, --preset <id[,id...]>  One or more platform presets (default: instagram-smart [1440px])
+                                     Repeat -p or comma-separate for multi-target export!
                                      Shortcuts: ig, 4x5 (1440x1800), 3x4 (1440x1920), 1x1,
                                      1080, 1080-4x5, tiktok, tiktok-hd, reddit, reddit-4k
-          -o, --subfolder <name>     Output subfolder name inside <folder> (default: per preset)
-          -b, --border <color>       Border color: white, cream, black, charcoal, or #RRGGBB (default: white)
+          -o, --subfolder <name>     Custom subfolder name (single-target export)
+          -b, --border <color>       Border / gallery mat color: white, cream, black, charcoal, #RRGGBB
           -m, --margin <percent>     Optional gallery mat margin 0–25% (default: 0)
-              --exif-frame           Enable Blurred EXIF Frame style (camera, lens & shot EXIF overlay)
-              --exif-no-lens         Hide lens line in Blurred EXIF Frame
+
+        EXIF & CAPTION FRAME:
+              --exif-frame           Enable EXIF Frame overlay (blurred backdrop by default)
+              --exif-solid           Enable EXIF Frame on a crisp solid gallery mat (Leica/Polaroid look)
+              --exif-backdrop <mode> Backdrop style: blur (default) or solid
+              --caption <text>       Custom handle or caption line (e.g. "@yourhandle")
+              --exif-no-lens         Hide lens line in EXIF Frame
+              --exif-no-camera       Hide camera brand/model line
+              --exif-no-exposure     Hide focal length / aperture / shutter / ISO line
               --exif-blur <0.2-1.0>  Blurred backdrop intensity (default: 0.72)
               --exif-text <mode>     EXIF text contrast: auto (default), light, or dark
               --exif-square-corners  Use sharp corners instead of rounded photo card corners
               --exif-no-shadow       Disable drop shadow behind foreground photo card
+
+        SEAMLESS CAROUSEL SPLIT:
+              --split <2|3>          Slice wide/panoramic photos across 2 or 3 seamless carousel slides
+              --split-fit <fill|fit> Full-bleed edge-to-edge (fill, default) or uncropped (fit)
+
+        OUTPUT & QUALITY:
           -f, --format <fmt>         Output format: jpeg-444 (default, full chroma), jpeg, or png
           -q, --quality <50-100>     Custom JPEG quality (switches to 4:2:0 if < 100)
           -s, --sharpen <level>      Output sharpening: off, low, standard (default), high, or float
@@ -401,11 +505,10 @@ struct FrameFitCLI {
           -h, --help                 Show this help text
 
         EXAMPLES:
-          framefit ~/Photos/Kyoto
-          framefit ~/Photos/Kyoto -p instagram-4x5 -b white -m 4
-          framefit ~/Photos/Kyoto -p instagram-4x5 -f png -s high
-          framefit ~/Photos/Kyoto -p stories-tiktok -b black -s standard
-          framefit ~/Photos/Kyoto -p reddit-4096 --metadata preserve-all
+          framefit ~/Photos/Kyoto -p instagram-4x5 --exif-frame --caption "@yourhandle"
+          framefit ~/Photos/Kyoto -p instagram-4x5 --exif-solid -b cream
+          framefit ~/Photos/Kyoto -p instagram-4x5,reddit-4096,stories-tiktok
+          framefit ~/Photos/Pano   -p instagram-4x5 --split 2
         """)
     }
 }

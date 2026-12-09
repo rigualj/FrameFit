@@ -14,6 +14,19 @@ public enum LayoutCalculator {
         let srcAspect = Double(sourceWidth) / Double(sourceHeight)
         let marginFraction = min(max(config.galleryMarginPercent, 0.0), 0.25)
 
+        if config.carouselSplit.isEnabled {
+            return calculateCarouselSplit(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                srcAspect: srcAspect,
+                fitMode: config.fitMode,
+                split: config.carouselSplit,
+                marginFraction: marginFraction,
+                exifFrame: config.exifFrame,
+                allowUpscaling: config.allowUpscaling
+            )
+        }
+
         if config.exifFrame.isEnabled {
             return calculateExifFrame(
                 sourceWidth: sourceWidth,
@@ -201,6 +214,113 @@ public enum LayoutCalculator {
         )
     }
 
+    private static func exifFooterFraction(for exifFrame: ExifFrameStyle) -> Double {
+        let hasCaption = !(exifFrame.customCaption?.isEmpty ?? true)
+        if exifFrame.showLens && hasCaption {
+            return 0.185
+        } else if exifFrame.showLens || hasCaption {
+            return 0.165
+        } else {
+            return 0.145
+        }
+    }
+
+    private static func calculateCarouselSplit(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        srcAspect: Double,
+        fitMode: FitMode,
+        split: CarouselSplitConfig,
+        marginFraction: Double,
+        exifFrame: ExifFrameStyle,
+        allowUpscaling: Bool
+    ) -> LayoutPlan {
+        let slides = max(2, split.slideCount.rawValue)
+
+        let (slideW, slideH): (Int, Int) = switch fitMode {
+        case let .uniformCanvas(width, height):
+            (max(1, width), max(1, height))
+        case let .smartFit(targetWidth, minAspect, _):
+            (max(1, targetWidth), max(1, Int(round(Double(targetWidth) / max(0.5, minAspect)))))
+        case let .maxLongEdge(pixels):
+            (max(1, Int(round(Double(min(pixels, 1800)) * 0.8))), max(1, min(pixels, 1800)))
+        }
+
+        let stripW = slideW * slides
+        let stripH = slideH
+        let slideShort = Double(min(slideW, slideH))
+
+        let sidePad: Int
+        let topPad: Int
+        let bottomPad: Int
+        let footerH: Int
+
+        if exifFrame.isEnabled {
+            let sideFrac = max(0.052, marginFraction)
+            let topFrac = max(0.044, marginFraction)
+            sidePad = max(1, Int(round(Double(slideW) * sideFrac)))
+            topPad = max(1, Int(round(slideShort * topFrac)))
+            footerH = max(1, Int(round(slideShort * exifFooterFraction(for: exifFrame))))
+            bottomPad = footerH
+        } else if marginFraction > 0 {
+            let pad = max(1, Int(round(slideShort * marginFraction)))
+            sidePad = pad
+            topPad = pad
+            bottomPad = pad
+            footerH = 0
+        } else {
+            sidePad = 0
+            topPad = 0
+            bottomPad = 0
+            footerH = 0
+        }
+
+        let availW = max(1, stripW - 2 * sidePad)
+        let availH = max(1, stripH - topPad - bottomPad)
+
+        switch split.fit {
+        case .fillEdgeToEdge:
+            // Full-bleed across the continuous inner strip box (center-cropped to exact aspect)
+            return LayoutPlan(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                canvasWidth: stripW,
+                canvasHeight: stripH,
+                imageWidth: availW,
+                imageHeight: availH,
+                offsetX: sidePad,
+                offsetY: topPad,
+                paddedForAspectRatio: false,
+                footerHeight: footerH,
+                slideCount: slides
+            )
+
+        case .fitUncropped:
+            let fitted = fitSize(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                maxWidth: availW,
+                maxHeight: availH,
+                allowUpscaling: allowUpscaling
+            )
+            let offsetX = (stripW - fitted.width) / 2
+            let offsetY = topPad + (availH - fitted.height) / 2
+            return LayoutPlan(
+                sourceWidth: sourceWidth,
+                sourceHeight: sourceHeight,
+                canvasWidth: stripW,
+                canvasHeight: stripH,
+                imageWidth: fitted.width,
+                imageHeight: fitted.height,
+                offsetX: offsetX,
+                offsetY: offsetY,
+                paddedForAspectRatio: abs(srcAspect - Double(stripW) / Double(stripH)) > 1e-3,
+                footerHeight: footerH,
+                slideCount: slides
+            )
+        }
+    }
+
     private static func calculateExifFrame(
         sourceWidth: Int,
         sourceHeight: Int,
@@ -212,7 +332,7 @@ public enum LayoutCalculator {
     ) -> LayoutPlan {
         let sideFrac = max(0.052, marginFraction)
         let topFrac = max(0.044, marginFraction)
-        let footerFrac = exifFrame.showLens ? 0.165 : 0.145
+        let footerFrac = exifFooterFraction(for: exifFrame)
 
         switch fitMode {
         case let .uniformCanvas(width, height):

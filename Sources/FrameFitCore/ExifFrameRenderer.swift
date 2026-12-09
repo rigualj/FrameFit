@@ -4,27 +4,34 @@ import CoreText
 import Foundation
 
 enum ExifFrameRenderer {
-    /// Composites the sharp foreground image over a creamy blurred backdrop with rounded corners,
-    /// ambient shadow, and CoreText EXIF shot typography.
+    /// Composites the sharp foreground image over a creamy blurred backdrop or solid gallery mat
+    /// with optional rounded corners, ambient shadow, and CoreText EXIF / caption typography.
     static func render(
         foregroundImage: CGImage,
         layout: LayoutPlan,
         shotInfo: ExifShotInfo,
         style: ExifFrameStyle,
+        borderColor: BorderColor,
         colorSpace: CGColorSpace
     ) throws -> CGImage {
         let canvasW = layout.canvasWidth
         let canvasH = layout.canvasHeight
-        let shortEdge = CGFloat(min(canvasW, canvasH))
+        let slideW = layout.slideWidth
+        let slideShortEdge = CGFloat(min(slideW, canvasH))
 
-        // 1. Render creamy aspect-fill blurred backdrop in target color space
-        let blurredBackdrop = try renderBlurredBackdrop(
-            from: foregroundImage,
-            canvasWidth: canvasW,
-            canvasHeight: canvasH,
-            blurIntensity: style.blurIntensity,
-            colorSpace: colorSpace
-        )
+        // 1. Render blurred backdrop only when using blurredPhoto backdrop
+        let blurredBackdrop: CGImage?
+        if style.backdrop == .blurredPhoto {
+            blurredBackdrop = try renderBlurredBackdrop(
+                from: foregroundImage,
+                canvasWidth: canvasW,
+                canvasHeight: canvasH,
+                blurIntensity: style.blurIntensity,
+                colorSpace: colorSpace
+            )
+        } else {
+            blurredBackdrop = nil
+        }
 
         // 2. Create 8-bit sRGB canvas context
         let bytesPerRow = canvasW * 4
@@ -47,9 +54,16 @@ enum ExifFrameRenderer {
             ctx.setAllowsAntialiasing(true)
             ctx.setShouldAntialias(true)
 
-            // Draw blurred ambient backdrop
             let fullRect = CGRect(x: 0, y: 0, width: canvasW, height: canvasH)
-            ctx.draw(blurredBackdrop, in: fullRect)
+            if let blurredBackdrop {
+                ctx.draw(blurredBackdrop, in: fullRect)
+            } else {
+                let r = CGFloat(borderColor.red) / 255.0
+                let g = CGFloat(borderColor.green) / 255.0
+                let b = CGFloat(borderColor.blue) / 255.0
+                ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [r, g, b, 1.0])!)
+                ctx.fill(fullRect)
+            }
 
             // Photo placement in CG bottom-left coordinates
             let cgPhotoY = CGFloat(canvasH - layout.offsetY - layout.imageHeight)
@@ -61,29 +75,42 @@ enum ExifFrameRenderer {
             )
             let bottomSpace = max(CGFloat(layout.footerHeight), cgPhotoY)
 
-            // Measure average luminance of blurred bottom band for adaptive typography contrast
-            let footerLuminance = measureFooterLuminance(
-                buffer: baseAddress.assumingMemoryBound(to: UInt8.self),
-                canvasWidth: canvasW,
-                canvasHeight: canvasH,
-                footerHeight: max(1, Int(bottomSpace))
-            )
+            // Measure average luminance of footer band for adaptive typography contrast
+            let footerLuminance: Double
+            if style.backdrop == .solidBorderColor {
+                let r = Double(borderColor.red) / 255.0
+                let g = Double(borderColor.green) / 255.0
+                let b = Double(borderColor.blue) / 255.0
+                footerLuminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            } else {
+                footerLuminance = measureFooterLuminance(
+                    buffer: baseAddress.assumingMemoryBound(to: UInt8.self),
+                    canvasWidth: canvasW,
+                    canvasHeight: canvasH,
+                    footerHeight: max(1, Int(bottomSpace))
+                )
+            }
 
             let useLightText: Bool = switch style.textAppearance {
             case .light: true
             case .dark: false
-            case .auto: footerLuminance < 0.68
+            case .auto:
+                style.backdrop == .solidBorderColor
+                    ? footerLuminance < 0.50
+                    : footerLuminance < 0.68
             }
 
-            // 3. Subtle legibility scrim behind EXIF footer area
-            drawFooterScrim(
-                in: ctx,
-                canvasWidth: CGFloat(canvasW),
-                scrimHeight: min(CGFloat(canvasH), bottomSpace * 1.45),
-                useLightText: useLightText,
-                footerLuminance: footerLuminance,
-                colorSpace: colorSpace
-            )
+            // 3. Subtle legibility scrim behind EXIF footer area (blurred backdrop only)
+            if style.backdrop == .blurredPhoto {
+                drawFooterScrim(
+                    in: ctx,
+                    canvasWidth: CGFloat(canvasW),
+                    scrimHeight: min(CGFloat(canvasH), bottomSpace * 1.45),
+                    useLightText: useLightText,
+                    footerLuminance: footerLuminance,
+                    colorSpace: colorSpace
+                )
+            }
 
             // 4. Foreground photo card with optional rounded corners & ambient drop shadow
             let cornerRadius: CGFloat = style.roundedCorners
@@ -97,11 +124,15 @@ enum ExifFrameRenderer {
             )
 
             if style.dropShadow {
+                let shadowAlpha: CGFloat = style.backdrop == .solidBorderColor ? 0.22 : 0.44
+                let shadowBlur: CGFloat = style.backdrop == .solidBorderColor
+                    ? slideShortEdge * 0.018
+                    : slideShortEdge * 0.030
                 ctx.saveGState()
                 ctx.setShadow(
-                    offset: CGSize(width: 0, height: -shortEdge * 0.008),
-                    blur: shortEdge * 0.030,
-                    color: CGColor(colorSpace: colorSpace, components: [0, 0, 0, 0.44])
+                    offset: CGSize(width: 0, height: -slideShortEdge * 0.007),
+                    blur: shadowBlur,
+                    color: CGColor(colorSpace: colorSpace, components: [0, 0, 0, shadowAlpha])
                 )
                 ctx.addPath(cardPath)
                 ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0, 0, 0, 1])!)
@@ -118,22 +149,28 @@ enum ExifFrameRenderer {
             ctx.restoreGState()
 
             // Subtle hairline edge separation
+            let hairlineColor: CGColor = (style.backdrop == .solidBorderColor && footerLuminance >= 0.5)
+                ? CGColor(colorSpace: colorSpace, components: [0, 0, 0, 0.08])!
+                : CGColor(colorSpace: colorSpace, components: [1, 1, 1, 0.10])!
             ctx.saveGState()
             ctx.addPath(cardPath)
-            ctx.setStrokeColor(CGColor(colorSpace: colorSpace, components: [1, 1, 1, 0.10])!)
-            ctx.setLineWidth(max(1.0, shortEdge * 0.0009))
+            ctx.setStrokeColor(hairlineColor)
+            ctx.setLineWidth(max(1.0, slideShortEdge * 0.0009))
             ctx.strokePath()
             ctx.restoreGState()
 
-            // 5. Render EXIF typography block centered in the bottom band
+            // 5. Render EXIF / caption typography block centered in the bottom band
+            // (On multi-slide split strips, center typography cleanly in Slide 1's cover footer)
             drawExifTypography(
                 in: ctx,
                 shotInfo: shotInfo,
                 style: style,
-                canvasWidth: CGFloat(canvasW),
+                footerOriginX: 0,
+                footerWidth: CGFloat(slideW),
                 bottomSpace: bottomSpace,
-                shortEdge: shortEdge,
+                shortEdge: slideShortEdge,
                 useLightText: useLightText,
+                isSolidBackdrop: style.backdrop == .solidBorderColor,
                 colorSpace: colorSpace
             )
 
@@ -381,20 +418,23 @@ enum ExifFrameRenderer {
         in ctx: CGContext,
         shotInfo: ExifShotInfo,
         style: ExifFrameStyle,
-        canvasWidth: CGFloat,
+        footerOriginX: CGFloat,
+        footerWidth: CGFloat,
         bottomSpace: CGFloat,
         shortEdge: CGFloat,
         useLightText: Bool,
+        isSolidBackdrop: Bool,
         colorSpace: CGColorSpace
     ) {
-        let fg: CGFloat = useLightText ? 1.0 : 0.09
+        let fg: CGFloat = useLightText ? 1.0 : 0.10
         let primaryColor = CGColor(colorSpace: colorSpace, components: [fg, fg, fg, 0.96])!
-        let secondaryColor = CGColor(colorSpace: colorSpace, components: [fg, fg, fg, 0.86])!
-        let mutedColor = CGColor(colorSpace: colorSpace, components: [fg, fg, fg, 0.72])!
-        let dividerColor = CGColor(colorSpace: colorSpace, components: [fg, fg, fg, 0.48])!
+        let secondaryColor = CGColor(colorSpace: colorSpace, components: [fg, fg, fg, 0.82])!
+        let mutedColor = CGColor(colorSpace: colorSpace, components: [fg, fg, fg, 0.66])!
+        let captionColor = CGColor(colorSpace: colorSpace, components: [fg, fg, fg, 0.74])!
+        let dividerColor = CGColor(colorSpace: colorSpace, components: [fg, fg, fg, 0.42])!
 
-        let baseSize = max(14.0, min(shortEdge * 0.0255, bottomSpace * 0.21))
-        let maxTextWidth = canvasWidth * 0.88
+        let baseSize = max(14.0, min(shortEdge * 0.025, bottomSpace * 0.195))
+        let maxTextWidth = footerWidth * 0.88
 
         var renderedLines: [(line: CTLine, height: CGFloat, ascent: CGFloat, descent: CGFloat)] = []
 
@@ -413,7 +453,7 @@ enum ExifFrameRenderer {
 
         // Row 2: Lens Model (optional)
         if style.showLens, let lens = shotInfo.lens, !lens.isEmpty {
-            let lensSize = baseSize * 0.63
+            let lensSize = baseSize * 0.62
             let font = makeFont(name: "HelveticaNeue-Medium", size: lensSize)
             let attr = NSAttributedString(string: lens, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): font,
@@ -426,7 +466,7 @@ enum ExifFrameRenderer {
 
         // Row 3: Exposure EXIF (300mm   f/2.8   1/1250s   ISO125)
         if style.showExposureSettings, let exposure = shotInfo.exposureLine {
-            let expSize = baseSize * 0.72
+            let expSize = baseSize * 0.70
             let font = makeFont(name: "HelveticaNeue-Medium", size: expSize)
             let attr = NSAttributedString(string: exposure, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): font,
@@ -437,9 +477,29 @@ enum ExifFrameRenderer {
             renderedLines.append(measureLine(fitted))
         }
 
+        // Row 4: Optional custom handle / location / caption line
+        if let caption = style.customCaption?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !caption.isEmpty {
+            let isStandalone = renderedLines.isEmpty
+            let capSize = isStandalone ? baseSize * 0.86 : baseSize * 0.58
+            let capFontName = isStandalone ? "HelveticaNeue-Medium" : "HelveticaNeue"
+            let font = makeFont(name: capFontName, size: capSize)
+            let attr = NSAttributedString(string: caption, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): isStandalone ? primaryColor : captionColor,
+                NSAttributedString.Key(kCTKernAttributeName as String): NSNumber(value: Double(capSize * 0.045))
+            ])
+            let fitted = fitAttributedLine(attr, maxWidth: maxTextWidth)
+            renderedLines.append(measureLine(fitted))
+        }
+
         guard !renderedLines.isEmpty else { return }
 
-        let lineGap = baseSize * (renderedLines.count == 3 ? 0.34 : 0.44)
+        let lineGap: CGFloat = switch renderedLines.count {
+        case 4: baseSize * 0.28
+        case 3: baseSize * 0.34
+        default: baseSize * 0.44
+        }
         let totalHeight = renderedLines.reduce(CGFloat(0)) { $0 + $1.height }
             + lineGap * CGFloat(max(0, renderedLines.count - 1))
 
@@ -449,7 +509,7 @@ enum ExifFrameRenderer {
 
         ctx.saveGState()
         ctx.textMatrix = .identity
-        if useLightText {
+        if useLightText && !isSolidBackdrop {
             ctx.setShadow(
                 offset: CGSize(width: 0, height: -max(1.0, shortEdge * 0.0012)),
                 blur: max(2.0, shortEdge * 0.0045),
@@ -459,7 +519,7 @@ enum ExifFrameRenderer {
 
         for item in renderedLines {
             let lineWidth = CGFloat(CTLineGetTypographicBounds(item.line, nil, nil, nil))
-            let drawX = (canvasWidth - lineWidth) / 2.0
+            let drawX = footerOriginX + (footerWidth - lineWidth) / 2.0
             let baselineY = currentTopY - item.ascent
             ctx.textPosition = CGPoint(x: drawX, y: baselineY)
             CTLineDraw(item.line, ctx)

@@ -56,6 +56,18 @@ final class AppViewModel {
     var exifFrameEnabled: Bool = false {
         didSet { schedulePreviewRefresh() }
     }
+    var exifBackdrop: ExifFrameBackdrop = .blurredPhoto {
+        didSet {
+            if exifBackdrop == .solidBorderColor && oldValue != .solidBorderColor {
+                exifRoundedCorners = false
+                exifDropShadow = false
+            } else if exifBackdrop == .blurredPhoto && oldValue != .blurredPhoto {
+                exifRoundedCorners = true
+                exifDropShadow = true
+            }
+            schedulePreviewRefresh()
+        }
+    }
     var exifShowCameraModel: Bool = true {
         didSet { schedulePreviewRefresh() }
     }
@@ -63,6 +75,9 @@ final class AppViewModel {
         didSet { schedulePreviewRefresh() }
     }
     var exifShowExposureSettings: Bool = true {
+        didSet { schedulePreviewRefresh() }
+    }
+    var exifCustomCaption: String = "" {
         didSet { schedulePreviewRefresh() }
     }
     var exifBlurIntensity: Double = 0.72 {
@@ -77,6 +92,17 @@ final class AppViewModel {
     var exifTextAppearance: ExifFrameTextAppearance = .auto {
         didSet { schedulePreviewRefresh() }
     }
+
+    // Seamless Carousel Split
+    var carouselSplitCount: CarouselSplitCount = .off {
+        didSet { schedulePreviewRefresh() }
+    }
+    var carouselSplitFit: CarouselSplitFit = .fillEdgeToEdge {
+        didSet { schedulePreviewRefresh() }
+    }
+
+    // Multi-Target Export (additional presets exported alongside `selectedPreset`)
+    var additionalPresetIDs: Set<String> = []
 
     var outputFormat: OutputFormat = .jpegFullChroma
     var jpegQuality: Double = 0.93
@@ -111,8 +137,9 @@ final class AppViewModel {
     var isExporting: Bool = false
     var exportCompleted: Int = 0
     var exportTotal: Int = 0
+    var currentExportTargetName: String = ""
     var currentExportFile: String = ""
-    var lastSummary: BatchSummary?
+    var lastMultiSummary: MultiBatchSummary?
     var errorMessage: String?
 
     private let batchProcessor = BatchProcessor()
@@ -120,21 +147,45 @@ final class AppViewModel {
     private var thumbnailTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
 
-    var currentConfig: ExportConfig {
+    var additionalPresets: [PlatformPreset] {
+        PlatformPreset.builtIn.filter {
+            $0.id != selectedPreset.id && additionalPresetIDs.contains($0.id)
+        }
+    }
+
+    var activeTargetCount: Int {
+        1 + additionalPresets.count
+    }
+
+    func toggleAdditionalPreset(_ preset: PlatformPreset) {
+        if additionalPresetIDs.contains(preset.id) {
+            additionalPresetIDs.remove(preset.id)
+        } else {
+            additionalPresetIDs.insert(preset.id)
+        }
+    }
+
+    func config(for preset: PlatformPreset, subfolderOverride: String? = nil) -> ExportConfig {
         ExportConfig(
-            fitMode: selectedPreset.fitMode,
-            subfolderName: subfolderName,
+            fitMode: preset.fitMode,
+            subfolderName: subfolderOverride ?? preset.defaultSubfolder,
             borderColor: borderColor,
             galleryMarginPercent: galleryMarginPercent / 100.0,
             exifFrame: ExifFrameStyle(
                 isEnabled: exifFrameEnabled,
+                backdrop: exifBackdrop,
                 showCameraModel: exifShowCameraModel,
                 showLens: exifShowLens,
                 showExposureSettings: exifShowExposureSettings,
+                customCaption: exifCustomCaption,
                 blurIntensity: exifBlurIntensity,
                 roundedCorners: exifRoundedCorners,
                 dropShadow: exifDropShadow,
                 textAppearance: exifTextAppearance
+            ),
+            carouselSplit: CarouselSplitConfig(
+                slideCount: carouselSplitCount,
+                fit: carouselSplitFit
             ),
             outputFormat: outputFormat,
             jpegQuality: jpegQuality,
@@ -148,6 +199,18 @@ final class AppViewModel {
             includeAllImageFormats: includeAllImageFormats,
             convertToSRGB: convertToSRGB
         )
+    }
+
+    var currentConfig: ExportConfig {
+        config(for: selectedPreset, subfolderOverride: subfolderName)
+    }
+
+    var allTargetSpecs: [MultiTargetSpec] {
+        var specs = [MultiTargetSpec(preset: selectedPreset, config: currentConfig)]
+        for extra in additionalPresets {
+            specs.append(MultiTargetSpec(preset: extra, config: config(for: extra)))
+        }
+        return specs
     }
 
     var outputFolderURL: URL? {
@@ -190,7 +253,7 @@ final class AppViewModel {
 
     func loadFolder(_ folderURL: URL) {
         errorMessage = nil
-        lastSummary = nil
+        lastMultiSummary = nil
         inputFolder = folderURL
         thumbnails.removeAll()
 
@@ -316,28 +379,33 @@ final class AppViewModel {
     func startExport() {
         guard let inputFolder, !photos.isEmpty, !isExporting else { return }
 
+        let targets = allTargetSpecs
         errorMessage = nil
-        lastSummary = nil
+        lastMultiSummary = nil
         isExporting = true
         exportCompleted = 0
-        exportTotal = photos.count
+        exportTotal = photos.count * targets.count
+        currentExportTargetName = targets.first?.preset.name ?? ""
         currentExportFile = ""
 
-        let config = currentConfig
         let processor = batchProcessor
 
         exportTask = Task { @MainActor [weak self] in
             guard let viewModel = self else { return }
             do {
-                let summary = try await processor.processFolder(at: inputFolder, config: config) { [weak viewModel] progress in
+                let summary = try await processor.processFolderMultiTarget(
+                    at: inputFolder,
+                    targets: targets
+                ) { [weak viewModel] progress in
                     Task { @MainActor in
                         viewModel?.exportCompleted = progress.completed
                         viewModel?.exportTotal = progress.total
+                        viewModel?.currentExportTargetName = progress.currentTargetName
                         viewModel?.currentExportFile = progress.currentFileName
                     }
                 }
                 viewModel.isExporting = false
-                viewModel.lastSummary = summary
+                viewModel.lastMultiSummary = summary
             } catch is CancellationError {
                 viewModel.isExporting = false
             } catch {
@@ -353,7 +421,12 @@ final class AppViewModel {
     }
 
     func revealOutputInFinder() {
-        guard let url = lastSummary?.outputFolder ?? outputFolderURL else { return }
+        if let folders = lastMultiSummary?.outputFolders.filter({ FileManager.default.fileExists(atPath: $0.path) }),
+           !folders.isEmpty {
+            NSWorkspace.shared.activateFileViewerSelecting(folders)
+            return
+        }
+        guard let url = outputFolderURL else { return }
         if FileManager.default.fileExists(atPath: url.path) {
             NSWorkspace.shared.activateFileViewerSelecting([url])
         }
