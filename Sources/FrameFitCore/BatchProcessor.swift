@@ -56,18 +56,25 @@ public final class BatchProcessor: Sendable {
         return outputFolder.appendingPathComponent("\(baseName).\(format.fileExtension)", isDirectory: false)
     }
 
-    /// Processes all discovered images in `inputFolder` into `<inputFolder>/<subfolderName>/`.
+    /// Processes all discovered images (or a specific `onlyFiles` subset) in `inputFolder`
+    /// into `<inputFolder>/<subfolderName>/`.
     public func processFolder(
         at inputFolder: URL,
         config: ExportConfig,
+        onlyFiles: [URL]? = nil,
         maxConcurrency: Int? = nil,
         onProgress: (@Sendable (BatchProgress) -> Void)? = nil
     ) async throws -> BatchSummary {
         let startTime = CFAbsoluteTimeGetCurrent()
-        let files = try discoverImages(
-            in: inputFolder,
-            includeAllImageFormats: config.includeAllImageFormats
-        )
+        let files: [URL]
+        if let onlyFiles {
+            files = onlyFiles
+        } else {
+            files = try discoverImages(
+                in: inputFolder,
+                includeAllImageFormats: config.includeAllImageFormats
+            )
+        }
         guard !files.isEmpty else {
             throw FrameFitError.noMatchingImagesFound(inputFolder)
         }
@@ -152,6 +159,65 @@ public final class BatchProcessor: Sendable {
             outputFolder: outputFolder,
             results: results,
             failures: failures,
+            totalDurationSeconds: CFAbsoluteTimeGetCurrent() - startTime
+        )
+    }
+
+    /// Exports `inputFolder` (or a specific `onlyFiles` subset) across multiple platform targets,
+    /// writing each target into its own subfolder and emitting unified progress.
+    public func processFolderMultiTarget(
+        at inputFolder: URL,
+        targets: [MultiTargetSpec],
+        onlyFiles: [URL]? = nil,
+        maxConcurrency: Int? = nil,
+        onProgress: (@Sendable (MultiBatchProgress) -> Void)? = nil
+    ) async throws -> MultiBatchSummary {
+        let startTime = CFAbsoluteTimeGetCurrent()
+        guard let firstTarget = targets.first else {
+            throw FrameFitError.inputFolderNotFound(inputFolder)
+        }
+
+        let files: [URL]
+        if let onlyFiles {
+            files = onlyFiles
+        } else {
+            files = try discoverImages(
+                in: inputFolder,
+                includeAllImageFormats: firstTarget.config.includeAllImageFormats
+            )
+        }
+        guard !files.isEmpty else {
+            throw FrameFitError.noMatchingImagesFound(inputFolder)
+        }
+
+        let totalSteps = files.count * targets.count
+        var targetResults: [MultiBatchSummary.TargetResult] = []
+        targetResults.reserveCapacity(targets.count)
+
+        for (targetIndex, spec) in targets.enumerated() {
+            try Task.checkCancellation()
+            let baseCompleted = targetIndex * files.count
+            let targetName = spec.preset.name
+
+            let summary = try await processFolder(
+                at: inputFolder,
+                config: spec.config,
+                onlyFiles: files,
+                maxConcurrency: maxConcurrency
+            ) { progress in
+                onProgress?(MultiBatchProgress(
+                    completed: baseCompleted + progress.completed,
+                    total: totalSteps,
+                    currentTargetName: targetName,
+                    currentFileName: progress.currentFileName
+                ))
+            }
+            targetResults.append(MultiBatchSummary.TargetResult(preset: spec.preset, summary: summary))
+        }
+
+        return MultiBatchSummary(
+            inputFolder: inputFolder,
+            targets: targetResults,
             totalDurationSeconds: CFAbsoluteTimeGetCurrent() - startTime
         )
     }

@@ -231,7 +231,30 @@ public enum MetadataPolicy: String, Sendable, Codable, CaseIterable, Identifiabl
     }
 }
 
-/// Controls text contrast mode for the Blurred EXIF Frame overlay.
+/// Backdrop surface behind the foreground photo when EXIF / Caption Frame is enabled.
+public enum ExifFrameBackdrop: String, Sendable, Codable, CaseIterable, Identifiable, Hashable {
+    case blurredPhoto = "blur"
+    case solidBorderColor = "solid"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .blurredPhoto: return "Blurred Photo"
+        case .solidBorderColor: return "Solid Gallery Mat"
+        }
+    }
+
+    public static func parse(_ string: String) -> ExifFrameBackdrop? {
+        switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "blur", "blurred", "photo", "ambient": return .blurredPhoto
+        case "solid", "mat", "border", "gallery", "polaroid", "leica": return .solidBorderColor
+        default: return nil
+        }
+    }
+}
+
+/// Controls text contrast mode for the EXIF / Caption Frame overlay.
 public enum ExifFrameTextAppearance: String, Sendable, Codable, CaseIterable, Identifiable, Hashable {
     case auto = "auto"
     case light = "light"
@@ -257,12 +280,15 @@ public enum ExifFrameTextAppearance: String, Sendable, Codable, CaseIterable, Id
     }
 }
 
-/// Toggleable blurred ambient frame with camera, lens, and EXIF shot typography.
+/// Toggleable blurred or solid gallery frame with camera, lens, EXIF shot typography, and optional custom caption.
 public struct ExifFrameStyle: Sendable, Codable, Equatable, Hashable {
     public var isEnabled: Bool
+    public var backdrop: ExifFrameBackdrop
     public var showCameraModel: Bool
     public var showLens: Bool
     public var showExposureSettings: Bool
+    /// Optional custom handle, title, or location line rendered cleanly in the footer (e.g. "@yourhandle").
+    public var customCaption: String?
     /// Normalized blur strength (0.20 to 1.00). Default 0.72 produces a creamy, photographic backdrop.
     public var blurIntensity: Double
     public var roundedCorners: Bool
@@ -271,18 +297,23 @@ public struct ExifFrameStyle: Sendable, Codable, Equatable, Hashable {
 
     public init(
         isEnabled: Bool = false,
+        backdrop: ExifFrameBackdrop = .blurredPhoto,
         showCameraModel: Bool = true,
         showLens: Bool = true,
         showExposureSettings: Bool = true,
+        customCaption: String? = nil,
         blurIntensity: Double = 0.72,
         roundedCorners: Bool = true,
         dropShadow: Bool = true,
         textAppearance: ExifFrameTextAppearance = .auto
     ) {
         self.isEnabled = isEnabled
+        self.backdrop = backdrop
         self.showCameraModel = showCameraModel
         self.showLens = showLens
         self.showExposureSettings = showExposureSettings
+        let trimmedCaption = customCaption?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.customCaption = (trimmedCaption?.isEmpty == false) ? trimmedCaption : nil
         self.blurIntensity = min(max(blurIntensity, 0.20), 1.0)
         self.roundedCorners = roundedCorners
         self.dropShadow = dropShadow
@@ -291,6 +322,78 @@ public struct ExifFrameStyle: Sendable, Codable, Equatable, Hashable {
 
     public static let disabled = ExifFrameStyle(isEnabled: false)
     public static let standard = ExifFrameStyle(isEnabled: true)
+    public static let solidGallery = ExifFrameStyle(
+        isEnabled: true,
+        backdrop: .solidBorderColor,
+        roundedCorners: false,
+        dropShadow: false
+    )
+}
+
+/// Number of seamless Instagram carousel slides to slice a wide/panoramic photo into.
+public enum CarouselSplitCount: Int, Sendable, Codable, CaseIterable, Identifiable, Hashable {
+    case off = 1
+    case twoSlides = 2
+    case threeSlides = 3
+
+    public var id: Int { rawValue }
+    public var isEnabled: Bool { rawValue > 1 }
+
+    public var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .twoSlides: return "2 Slides"
+        case .threeSlides: return "3 Slides"
+        }
+    }
+
+    public static func parse(_ string: String) -> CarouselSplitCount? {
+        switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "0", "1", "off", "none": return .off
+        case "2", "2x", "two": return .twoSlides
+        case "3", "3x", "three": return .threeSlides
+        default: return nil
+        }
+    }
+}
+
+/// How the source photo fills the combined multi-slide panoramic strip before slicing.
+public enum CarouselSplitFit: String, Sendable, Codable, CaseIterable, Identifiable, Hashable {
+    /// Aspect-fills the combined multi-slide strip edge-to-edge (zero top/bottom gaps; ideal for 3:2 in 2x 4:5).
+    case fillEdgeToEdge = "fill"
+    /// Aspect-fits the entire uncropped photo inside the strip with seamless matching top/bottom borders.
+    case fitUncropped = "fit"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .fillEdgeToEdge: return "Full Bleed (Fill)"
+        case .fitUncropped: return "Uncropped (Fit)"
+        }
+    }
+
+    public static func parse(_ string: String) -> CarouselSplitFit? {
+        switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "fill", "bleed", "cover", "edge": return .fillEdgeToEdge
+        case "fit", "uncropped", "contain": return .fitUncropped
+        default: return nil
+        }
+    }
+}
+
+/// Configuration for slicing a wide photo cleanly across 2 or 3 seamless carousel slides.
+public struct CarouselSplitConfig: Sendable, Codable, Equatable, Hashable {
+    public var slideCount: CarouselSplitCount
+    public var fit: CarouselSplitFit
+
+    public init(slideCount: CarouselSplitCount = .off, fit: CarouselSplitFit = .fillEdgeToEdge) {
+        self.slideCount = slideCount
+        self.fit = fit
+    }
+
+    public var isEnabled: Bool { slideCount.isEnabled }
+    public static let off = CarouselSplitConfig(slideCount: .off)
 }
 
 /// Normalized camera, lens, and exposure data extracted from source EXIF/TIFF metadata.
@@ -346,8 +449,10 @@ public struct ExportConfig: Sendable, Codable, Equatable {
     public var borderColor: BorderColor
     /// Optional aesthetic gallery border around the photo, expressed as a fraction of the short edge (0.0 to 0.25).
     public var galleryMarginPercent: Double
-    /// Toggleable blurred photo frame with camera, lens, and exposure EXIF footer overlay.
+    /// Toggleable blurred or solid gallery frame with camera, lens, EXIF, and custom caption overlay.
     public var exifFrame: ExifFrameStyle
+    /// Optional seamless multi-slide carousel slicer (2 or 3 slides).
+    public var carouselSplit: CarouselSplitConfig
     /// Output encoding format & chroma subsampling mode. Default is 4:4:4 full-chroma JPEG.
     public var outputFormat: OutputFormat
     /// JPEG compression quality (0.50 to 1.00) used when `outputFormat == .jpegBalanced`.
@@ -369,6 +474,7 @@ public struct ExportConfig: Sendable, Codable, Equatable {
         borderColor: BorderColor = .pureWhite,
         galleryMarginPercent: Double = 0.0,
         exifFrame: ExifFrameStyle = .disabled,
+        carouselSplit: CarouselSplitConfig = .off,
         outputFormat: OutputFormat = .jpegFullChroma,
         jpegQuality: Double = 0.92,
         sharpening: SharpeningLevel = .medium,
@@ -384,6 +490,7 @@ public struct ExportConfig: Sendable, Codable, Equatable {
         self.borderColor = borderColor
         self.galleryMarginPercent = min(max(galleryMarginPercent, 0.0), 0.25)
         self.exifFrame = exifFrame
+        self.carouselSplit = carouselSplit
         self.outputFormat = outputFormat
         self.jpegQuality = min(max(jpegQuality, 0.50), 1.0)
         self.sharpening = sharpening
@@ -402,6 +509,7 @@ public struct ExportConfig: Sendable, Codable, Equatable {
             borderColor: .pureWhite,
             galleryMarginPercent: preset.defaultMarginPercent,
             exifFrame: .disabled,
+            carouselSplit: .off,
             outputFormat: .jpegFullChroma,
             jpegQuality: preset.recommendedQuality,
             sharpening: .medium,
@@ -428,6 +536,8 @@ public struct LayoutPlan: Sendable, Equatable {
     public let paddedForAspectRatio: Bool
     /// Height in pixels reserved at the bottom of the canvas for the EXIF frame footer (0 when disabled).
     public let footerHeight: Int
+    /// Number of horizontal slides this canvas represents (1 normally, 2 or 3 for seamless carousel split).
+    public let slideCount: Int
 
     public init(
         sourceWidth: Int,
@@ -439,7 +549,8 @@ public struct LayoutPlan: Sendable, Equatable {
         offsetX: Int,
         offsetY: Int,
         paddedForAspectRatio: Bool,
-        footerHeight: Int = 0
+        footerHeight: Int = 0,
+        slideCount: Int = 1
     ) {
         self.sourceWidth = sourceWidth
         self.sourceHeight = sourceHeight
@@ -451,7 +562,10 @@ public struct LayoutPlan: Sendable, Equatable {
         self.offsetY = offsetY
         self.paddedForAspectRatio = paddedForAspectRatio
         self.footerHeight = footerHeight
+        self.slideCount = max(1, slideCount)
     }
+
+    public var slideWidth: Int { canvasWidth / max(1, slideCount) }
 
     public var hasBorders: Bool {
         canvasWidth > imageWidth || canvasHeight > imageHeight
@@ -471,10 +585,11 @@ public struct LayoutPlan: Sendable, Equatable {
     }
 }
 
-/// Outcome of processing a single file.
+/// Outcome of processing a single source image (producing 1 file, or 2–3 slide files when carousel split is enabled).
 public struct ImageProcessResult: Sendable {
     public let sourceURL: URL
     public let outputURL: URL
+    public let outputURLs: [URL]
     public let layout: LayoutPlan
     public let sourceFileSize: Int64
     public let outputFileSize: Int64
@@ -484,6 +599,7 @@ public struct ImageProcessResult: Sendable {
     public init(
         sourceURL: URL,
         outputURL: URL,
+        outputURLs: [URL]? = nil,
         layout: LayoutPlan,
         sourceFileSize: Int64,
         outputFileSize: Int64,
@@ -492,6 +608,7 @@ public struct ImageProcessResult: Sendable {
     ) {
         self.sourceURL = sourceURL
         self.outputURL = outputURL
+        self.outputURLs = outputURLs ?? [outputURL]
         self.layout = layout
         self.sourceFileSize = sourceFileSize
         self.outputFileSize = outputFileSize
@@ -520,6 +637,7 @@ public struct BatchSummary: Sendable {
     public let totalDurationSeconds: Double
 
     public var processedCount: Int { results.filter { !$0.skipped }.count }
+    public var exportedFileCount: Int { results.filter { !$0.skipped }.reduce(0) { $0 + $1.outputURLs.count } }
     public var skippedCount: Int { results.filter(\.skipped).count }
     public var failedCount: Int { failures.count }
     public var borderedCount: Int { results.filter { !$0.skipped && $0.layout.hasBorders }.count }
@@ -532,6 +650,42 @@ public struct BatchProgress: Sendable {
     public let currentFileName: String
     public let latestResult: ImageProcessResult?
     public let latestFailure: ImageProcessFailure?
+}
+
+/// Named export target for multi-platform batch runs.
+public struct MultiTargetSpec: Sendable {
+    public let preset: PlatformPreset
+    public let config: ExportConfig
+
+    public init(preset: PlatformPreset, config: ExportConfig) {
+        self.preset = preset
+        self.config = config
+    }
+}
+
+/// Progress emitted across a multi-target export run.
+public struct MultiBatchProgress: Sendable {
+    public let completed: Int
+    public let total: Int
+    public let currentTargetName: String
+    public let currentFileName: String
+}
+
+/// Aggregate result across multiple platform export targets.
+public struct MultiBatchSummary: Sendable {
+    public struct TargetResult: Sendable {
+        public let preset: PlatformPreset
+        public let summary: BatchSummary
+    }
+
+    public let inputFolder: URL
+    public let targets: [TargetResult]
+    public let totalDurationSeconds: Double
+
+    public var totalProcessedPhotos: Int { targets.reduce(0) { $0 + $1.summary.processedCount } }
+    public var totalExportedFiles: Int { targets.reduce(0) { $0 + $1.summary.exportedFileCount } }
+    public var totalFailedCount: Int { targets.reduce(0) { $0 + $1.summary.failedCount } }
+    public var outputFolders: [URL] { targets.map(\.summary.outputFolder) }
 }
 
 public enum FrameFitError: Error, LocalizedError, Sendable {

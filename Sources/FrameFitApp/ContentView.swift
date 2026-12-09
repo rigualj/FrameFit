@@ -157,6 +157,48 @@ struct ContentView: View {
                     .help("Reset to preset default subfolder")
                 }
             }
+
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Export simultaneously into extra platform subfolders:")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .padding(.bottom, 2)
+
+                    ForEach(PlatformPreset.builtIn.filter { $0.id != viewModel.selectedPreset.id }) { preset in
+                        let checked = viewModel.additionalPresetIDs.contains(preset.id)
+                        Toggle(isOn: Binding(
+                            get: { checked },
+                            set: { _ in viewModel.toggleAdditionalPreset(preset) }
+                        )) {
+                            HStack(spacing: 4) {
+                                Text(preset.name)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                Spacer()
+                                Text("\(preset.defaultSubfolder)/")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.checkbox)
+                    }
+                }
+                .padding(.top, 4)
+            } label: {
+                HStack(spacing: 6) {
+                    Text("Multi-Target Export")
+                        .font(.subheadline)
+                    if !viewModel.additionalPresets.isEmpty {
+                        Text("+\(viewModel.additionalPresets.count)")
+                            .font(.caption2.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1)
+                            .background(Color.accentColor, in: Capsule())
+                    }
+                }
+            }
         }
     }
 
@@ -165,13 +207,47 @@ struct ContentView: View {
             Label("Borders & Framing", systemImage: "rectangle.inset.filled")
                 .font(.headline)
 
-            // Prominent toggle for the Blurred EXIF Frame style
+            // Seamless Carousel Split control (2x or 3x panoramic swipe slides)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Seamless Carousel Split")
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    if viewModel.carouselSplitCount.isEnabled {
+                        Text("\(viewModel.carouselSplitCount.rawValue) slides")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.cyan)
+                    }
+                }
+                Picker("Carousel Split", selection: $viewModel.carouselSplitCount) {
+                    ForEach(CarouselSplitCount.allCases) { count in
+                        Text(count.displayName).tag(count)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+
+                if viewModel.carouselSplitCount.isEnabled {
+                    Picker("Split Fit", selection: $viewModel.carouselSplitFit) {
+                        ForEach(CarouselSplitFit.allCases) { fit in
+                            Text(fit.displayName).tag(fit)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    Text("Slices wide shots seamlessly across \(viewModel.carouselSplitCount.rawValue) swipeable slides (_01, _02\(viewModel.carouselSplitCount == .threeSlides ? ", _03" : "")).")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            // Prominent toggle for the EXIF & Caption Frame (Blurred Photo OR Solid Gallery Mat)
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(isOn: $viewModel.exifFrameEnabled) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Blurred EXIF Frame")
+                        Text("EXIF & Caption Frame")
                             .font(.subheadline.weight(.semibold))
-                        Text("Ambient blurred backdrop with camera, lens & shot EXIF")
+                        Text("Blurred backdrop or solid gallery mat with camera, lens, EXIF & handle")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
@@ -196,6 +272,34 @@ struct ContentView: View {
 
     private var exifFrameControls: some View {
         VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Frame Backdrop")
+                    .font(.caption)
+                Picker("Backdrop", selection: $viewModel.exifBackdrop) {
+                    ForEach(ExifFrameBackdrop.allCases) { backdrop in
+                        Text(backdrop.displayName).tag(backdrop)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+
+            if viewModel.exifBackdrop == .solidBorderColor {
+                colorSwatchesPicker(title: "Gallery Mat Color")
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text("Backdrop Blur")
+                            .font(.caption)
+                        Spacer()
+                        Text("\(Int(round(viewModel.exifBlurIntensity * 100)))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $viewModel.exifBlurIntensity, in: 0.20...1.0, step: 0.05)
+                }
+            }
+
             if let meta = viewModel.previewSourceMeta {
                 let info = meta.shotInfo
                 VStack(alignment: .leading, spacing: 2) {
@@ -228,6 +332,14 @@ struct ContentView: View {
                 .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
             }
 
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Custom Handle / Caption (Optional)")
+                    .font(.caption)
+                TextField("e.g. @yourhandle · Austin, TX", text: $viewModel.exifCustomCaption)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption)
+            }
+
             VStack(alignment: .leading, spacing: 6) {
                 Toggle("Show Camera Model", isOn: $viewModel.exifShowCameraModel)
                 Toggle("Show Lens", isOn: $viewModel.exifShowLens)
@@ -236,18 +348,6 @@ struct ContentView: View {
                 Toggle("Photo Drop Shadow", isOn: $viewModel.exifDropShadow)
             }
             .font(.caption)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
-                    Text("Backdrop Blur")
-                        .font(.caption)
-                    Spacer()
-                    Text("\(Int(round(viewModel.exifBlurIntensity * 100)))%")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Slider(value: $viewModel.exifBlurIntensity, in: 0.20...1.0, step: 0.05)
-            }
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("EXIF Text Contrast")
@@ -279,52 +379,7 @@ struct ContentView: View {
 
     private var solidBorderControls: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Border Color")
-                        .font(.subheadline)
-                    Spacer()
-                    Text(viewModel.borderColor.hexString)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.secondary)
-                }
-
-                HStack(spacing: 8) {
-                    ForEach(colorSwatches, id: \.label) { swatch in
-                        let selected = viewModel.borderColor == swatch.color
-                        Button {
-                            viewModel.borderColor = swatch.color
-                        } label: {
-                            VStack(spacing: 3) {
-                                Circle()
-                                    .fill(Color(
-                                        red: Double(swatch.color.red) / 255.0,
-                                        green: Double(swatch.color.green) / 255.0,
-                                        blue: Double(swatch.color.blue) / 255.0
-                                    ))
-                                    .frame(width: 24, height: 24)
-                                    .overlay(
-                                        Circle()
-                                            .strokeBorder(
-                                                selected ? Color.accentColor : Color.primary.opacity(0.25),
-                                                lineWidth: selected ? 2.5 : 1
-                                            )
-                                    )
-                                Text(swatch.label)
-                                    .font(.caption2)
-                                    .foregroundStyle(selected ? .primary : .secondary)
-                            }
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    Spacer()
-
-                    ColorPicker("", selection: $viewModel.swiftUIBorderColor, supportsOpacity: false)
-                        .labelsHidden()
-                        .help("Pick any custom border color")
-                }
-            }
+            colorSwatchesPicker(title: "Border Color")
 
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
@@ -341,6 +396,55 @@ struct ContentView: View {
                 Text("Optional even gallery mat around every photo, even when aspect ratio matches.")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func colorSwatchesPicker(title: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.subheadline)
+                Spacer()
+                Text(viewModel.borderColor.hexString)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                ForEach(colorSwatches, id: \.label) { swatch in
+                    let selected = viewModel.borderColor == swatch.color
+                    Button {
+                        viewModel.borderColor = swatch.color
+                    } label: {
+                        VStack(spacing: 3) {
+                            Circle()
+                                .fill(Color(
+                                    red: Double(swatch.color.red) / 255.0,
+                                    green: Double(swatch.color.green) / 255.0,
+                                    blue: Double(swatch.color.blue) / 255.0
+                                ))
+                                .frame(width: 24, height: 24)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            selected ? Color.accentColor : Color.primary.opacity(0.25),
+                                            lineWidth: selected ? 2.5 : 1
+                                        )
+                                )
+                            Text(swatch.label)
+                                .font(.caption2)
+                                .foregroundStyle(selected ? .primary : .secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Spacer()
+
+                ColorPicker("", selection: $viewModel.swiftUIBorderColor, supportsOpacity: false)
+                    .labelsHidden()
+                    .help("Pick any custom border color")
             }
         }
     }
@@ -451,43 +555,80 @@ struct ContentView: View {
                         value: Double(viewModel.exportCompleted),
                         total: Double(max(1, viewModel.exportTotal))
                     )
-                    Text(viewModel.currentExportFile)
+                    Text(viewModel.activeTargetCount > 1
+                         ? "\(viewModel.currentExportTargetName) · \(viewModel.currentExportFile)"
+                         : viewModel.currentExportFile)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
             } else {
-                Button {
-                    viewModel.startExport()
-                } label: {
-                    HStack {
-                        Image(systemName: "square.and.arrow.down.on.square")
-                        Text(viewModel.photos.isEmpty
-                             ? "Export Photos"
-                             : "Export \(viewModel.photos.count) Photo\(viewModel.photos.count == 1 ? "" : "s")")
+                VStack(spacing: 6) {
+                    Button {
+                        viewModel.startExport()
+                    } label: {
+                        HStack {
+                            Image(systemName: "square.and.arrow.down.on.square")
+                            if viewModel.photos.isEmpty {
+                                Text("Export All Photos")
+                            } else if viewModel.activeTargetCount > 1 {
+                                Text("Export All (\(viewModel.photos.count) × \(viewModel.activeTargetCount) Targets)")
+                            } else {
+                                Text("Export All (\(viewModel.photos.count) Photo\(viewModel.photos.count == 1 ? "" : "s"))")
+                            }
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .disabled(viewModel.photos.isEmpty)
+
+                    if !viewModel.photos.isEmpty {
+                        Button {
+                            viewModel.exportSelectedOrCurrent()
+                        } label: {
+                            HStack {
+                                Image(systemName: viewModel.selectedExportCount > 0 ? "checkmark.circle" : "photo")
+                                if viewModel.selectedExportCount > 0 {
+                                    if viewModel.activeTargetCount > 1 {
+                                        Text("Export Selected (\(viewModel.selectedExportCount) × \(viewModel.activeTargetCount) Targets)")
+                                    } else {
+                                        Text("Export Selected (\(viewModel.selectedExportCount) Photo\(viewModel.selectedExportCount == 1 ? "" : "s"))")
+                                    }
+                                } else {
+                                    if viewModel.activeTargetCount > 1 {
+                                        Text("Export Current Photo (× \(viewModel.activeTargetCount) Targets)")
+                                    } else {
+                                        Text("Export Current Photo")
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                        .tint(viewModel.selectedExportCount > 0 ? .accentColor : nil)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .disabled(viewModel.photos.isEmpty)
             }
 
-            if let summary = viewModel.lastSummary {
+            if let multi = viewModel.lastMultiSummary {
                 HStack(spacing: 8) {
-                    Image(systemName: summary.failedCount == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(summary.failedCount == 0 ? .green : .orange)
+                    Image(systemName: multi.totalFailedCount == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                        .foregroundStyle(multi.totalFailedCount == 0 ? .green : .orange)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(String(
-                            format: "Exported %d photo%@ in %.2fs",
-                            summary.processedCount,
-                            summary.processedCount == 1 ? "" : "s",
-                            summary.totalDurationSeconds
+                            format: "Exported %d file%@ in %.2fs",
+                            multi.totalExportedFiles,
+                            multi.totalExportedFiles == 1 ? "" : "s",
+                            multi.totalDurationSeconds
                         ))
                         .font(.caption.weight(.medium))
-                        Text("\(summary.borderedCount) bordered · \(summary.outputFolder.lastPathComponent)/")
+                        let folderNames = multi.outputFolders.map { "\($0.lastPathComponent)/" }.joined(separator: ", ")
+                        Text(folderNames)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
                     Spacer()
                     Button("Reveal") {
@@ -579,8 +720,16 @@ struct ContentView: View {
                 .padding(.vertical, 4)
                 .background(Color.white.opacity(0.08), in: Capsule())
 
-                if viewModel.exifFrameEnabled {
-                    Text("Blurred EXIF Frame · Photo \(layout.imageWidth)×\(layout.imageHeight)")
+                if layout.slideCount > 1 {
+                    Text("\(layout.slideCount) Seamless Slides · \(layout.slideWidth)×\(layout.canvasHeight) each")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.cyan)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.cyan.opacity(0.16), in: Capsule())
+                } else if viewModel.exifFrameEnabled {
+                    let frameTitle = viewModel.exifBackdrop == .blurredPhoto ? "Blurred EXIF Frame" : "Gallery EXIF Mat"
+                    Text("\(frameTitle) · Photo \(layout.imageWidth)×\(layout.imageHeight)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.purple)
                         .padding(.horizontal, 8)
@@ -625,9 +774,44 @@ struct ContentView: View {
                 Color(nsColor: NSColor(calibratedWhite: 0.11, alpha: 1.0))
 
                 if let image = viewModel.previewImage {
+                    let slideCount = viewModel.previewLayout?.slideCount ?? 1
                     Image(nsImage: image)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
+                        .overlay {
+                            if slideCount > 1 {
+                                GeometryReader { imgGeo in
+                                    ZStack(alignment: .topLeading) {
+                                        ForEach(1..<slideCount, id: \.self) { cutIndex in
+                                            let x = imgGeo.size.width * CGFloat(cutIndex) / CGFloat(slideCount)
+                                            Path { path in
+                                                path.move(to: CGPoint(x: x, y: 0))
+                                                path.addLine(to: CGPoint(x: x, y: imgGeo.size.height))
+                                            }
+                                            .stroke(
+                                                Color.white.opacity(0.85),
+                                                style: StrokeStyle(lineWidth: 1.5, dash: [6, 5])
+                                            )
+                                            .shadow(color: .black.opacity(0.7), radius: 2)
+                                        }
+
+                                        HStack(spacing: 0) {
+                                            ForEach(1...slideCount, id: \.self) { slideIdx in
+                                                Text("Slide \(slideIdx)")
+                                                    .font(.caption2.weight(.semibold))
+                                                    .foregroundStyle(.white)
+                                                    .padding(.horizontal, 7)
+                                                    .padding(.vertical, 3)
+                                                    .background(.black.opacity(0.55), in: Capsule())
+                                                    .frame(maxWidth: .infinity)
+                                            }
+                                        }
+                                        .padding(.top, 10)
+                                    }
+                                }
+                                .allowsHitTesting(false)
+                            }
+                        }
                         .frame(
                             maxWidth: max(100, geo.size.width - 48),
                             maxHeight: max(100, geo.size.height - 48)
@@ -643,52 +827,166 @@ struct ContentView: View {
     }
 
     private var filmstripBar: some View {
-        ScrollView(.horizontal, showsIndicators: true) {
-            LazyHStack(spacing: 10) {
-                ForEach(viewModel.photos) { photo in
-                    let isSelected = (viewModel.selectedPhoto?.id == photo.id)
-                    Button {
-                        viewModel.selectPhoto(photo.url)
-                    } label: {
-                        VStack(spacing: 4) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 6)
-                                    .fill(Color.white.opacity(0.06))
-                                    .frame(width: 72, height: 72)
+        VStack(spacing: 0) {
+            // Compact selection & navigation bar above thumbnails
+            HStack(spacing: 10) {
+                if viewModel.selectedExportCount > 0 {
+                    Text("\(viewModel.selectedExportCount) of \(viewModel.photos.count) selected")
+                        .font(.caption2.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.85), in: Capsule())
 
-                                if let thumb = viewModel.thumbnails[photo.url] {
-                                    Image(nsImage: thumb)
-                                        .resizable()
-                                        .aspectRatio(contentMode: .fill)
-                                        .frame(width: 68, height: 68)
-                                        .clipShape(RoundedRectangle(cornerRadius: 4))
-                                } else {
-                                    Image(systemName: "photo")
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 6)
-                                    .strokeBorder(
-                                        isSelected ? Color.accentColor : Color.white.opacity(0.12),
-                                        lineWidth: isSelected ? 2.5 : 1
-                                    )
-                            )
-
-                            Text(photo.name)
-                                .font(.caption2)
-                                .foregroundStyle(isSelected ? .white : .secondary)
-                                .lineLimit(1)
-                                .frame(width: 74)
-                        }
+                    Button("Select All") {
+                        viewModel.selectAllForExport()
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.85))
+
+                    Button("Clear") {
+                        viewModel.clearExportSelection()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                } else {
+                    Text("\(viewModel.photos.count) photos")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+
+                    Button("Select All") {
+                        viewModel.selectAllForExport()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
                 }
+
+                Spacer()
+
+                Text("⌘-Click or check to multi-select · Right-click to export 1 photo · ←/→ browse")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary.opacity(0.85))
+                    .lineLimit(1)
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 10)
+            .padding(.top, 6)
+            .padding(.bottom, 2)
+
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal, showsIndicators: true) {
+                    LazyHStack(spacing: 10) {
+                        ForEach(viewModel.photos) { photo in
+                            let isPreviewed = (viewModel.selectedPhoto?.id == photo.id)
+                            let isChecked = viewModel.selectedForExportIDs.contains(photo.url)
+
+                            VStack(spacing: 4) {
+                                ZStack(alignment: .topTrailing) {
+                                    Button {
+                                        viewModel.handleThumbnailClick(photo.url)
+                                    } label: {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 6)
+                                                .fill(Color.white.opacity(0.06))
+                                                .frame(width: 72, height: 72)
+
+                                            if let thumb = viewModel.thumbnails[photo.url] {
+                                                Image(nsImage: thumb)
+                                                    .resizable()
+                                                    .aspectRatio(contentMode: .fill)
+                                                    .frame(width: 68, height: 68)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                                            } else {
+                                                Image(systemName: "photo")
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 6)
+                                                .strokeBorder(
+                                                    isPreviewed
+                                                        ? Color.accentColor
+                                                        : (isChecked ? Color.accentColor.opacity(0.65) : Color.white.opacity(0.12)),
+                                                    lineWidth: isPreviewed ? 2.5 : (isChecked ? 1.8 : 1)
+                                                )
+                                        )
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    // Direct click checkmark pill in top-right corner for effortless multi-select
+                                    Button {
+                                        viewModel.toggleExportSelection(photo.url)
+                                    } label: {
+                                        Image(systemName: isChecked ? "checkmark.circle.fill" : "circle")
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .symbolRenderingMode(.palette)
+                                            .foregroundStyle(
+                                                isChecked ? Color.white : Color.white.opacity(0.55),
+                                                isChecked ? Color.accentColor : Color.black.opacity(0.45)
+                                            )
+                                            .shadow(color: .black.opacity(0.6), radius: 2)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .padding(4)
+                                    .help(isChecked ? "Remove from export selection" : "Add to export selection")
+                                }
+                                .contextMenu {
+                                    Button {
+                                        viewModel.exportSinglePhoto(photo.url)
+                                    } label: {
+                                        Label("Export This Photo", systemImage: "square.and.arrow.down")
+                                    }
+
+                                    Divider()
+
+                                    Button {
+                                        viewModel.toggleExportSelection(photo.url)
+                                    } label: {
+                                        Label(
+                                            isChecked ? "Remove from Selection" : "Add to Selection",
+                                            systemImage: isChecked ? "minus.circle" : "checkmark.circle"
+                                        )
+                                    }
+
+                                    Button {
+                                        viewModel.selectOnlyForExport(photo.url)
+                                    } label: {
+                                        Label("Select Only This Photo", systemImage: "checkmark.circle.badge.xmark")
+                                    }
+
+                                    Divider()
+
+                                    Button {
+                                        viewModel.revealOriginalInFinder(photo.url)
+                                    } label: {
+                                        Label("Reveal Original in Finder", systemImage: "folder")
+                                    }
+                                }
+
+                                Text(photo.name)
+                                    .font(.caption2)
+                                    .foregroundStyle(isPreviewed ? .white : .secondary)
+                                    .lineLimit(1)
+                                    .frame(width: 74)
+                            }
+                            .id(photo.id)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                }
+                .onChange(of: viewModel.selectedPhotoID) { _, newID in
+                    if let newID {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            proxy.scrollTo(newID, anchor: .center)
+                        }
+                    }
+                }
+            }
         }
-        .frame(height: 112)
+        .frame(height: 132)
         .background(Color(nsColor: NSColor(calibratedWhite: 0.14, alpha: 1.0)))
     }
 
