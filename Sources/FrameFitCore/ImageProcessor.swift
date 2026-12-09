@@ -10,6 +10,7 @@ public struct ImageMetadataSummary: Sendable {
     public let orientation: UInt32
     public let colorProfileName: String?
     public let fileSize: Int64
+    public let shotInfo: ExifShotInfo
 }
 
 public final class ImageProcessor: Sendable {
@@ -42,7 +43,8 @@ public final class ImageProcessor: Sendable {
             height: orientedH,
             orientation: orientation,
             colorProfileName: profileName,
-            fileSize: fileSize
+            fileSize: fileSize,
+            shotInfo: ExifExtractor.extract(from: props)
         )
     }
 
@@ -189,6 +191,9 @@ public final class ImageProcessor: Sendable {
             let ch = max(1, Int(round(Double(fullLayout.canvasHeight) * factor)))
             let iw = max(1, min(cw, Int(round(Double(fullLayout.imageWidth) * factor))))
             let ih = max(1, min(ch, Int(round(Double(fullLayout.imageHeight) * factor))))
+            let ox = min(cw - iw, max(0, Int(round(Double(fullLayout.offsetX) * factor))))
+            let oy = min(ch - ih, max(0, Int(round(Double(fullLayout.offsetY) * factor))))
+            let fh = max(0, Int(round(Double(fullLayout.footerHeight) * factor)))
             renderLayout = LayoutPlan(
                 sourceWidth: fullLayout.sourceWidth,
                 sourceHeight: fullLayout.sourceHeight,
@@ -196,9 +201,10 @@ public final class ImageProcessor: Sendable {
                 canvasHeight: ch,
                 imageWidth: iw,
                 imageHeight: ih,
-                offsetX: (cw - iw) / 2,
-                offsetY: (ch - ih) / 2,
-                paddedForAspectRatio: fullLayout.paddedForAspectRatio
+                offsetX: ox,
+                offsetY: oy,
+                paddedForAspectRatio: fullLayout.paddedForAspectRatio,
+                footerHeight: fh
             )
         } else {
             renderLayout = fullLayout
@@ -249,13 +255,43 @@ public final class ImageProcessor: Sendable {
             applyLuminanceUnsharpMask(to: &perceptualFloat, params: sharpParams)
         }
 
-        // 7. Quantize to 8-bit sRGB with subtle TPDF dithering + composite centered on border canvas
-        let finalCGImage = try buildFinalCGImage(
-            from: perceptualFloat,
-            layout: renderLayout,
-            borderColor: config.borderColor,
-            colorSpace: targetOutputSpace
-        )
+        // 7. Quantize to 8-bit sRGB with subtle TPDF dithering + composite on solid border or blurred EXIF frame
+        let finalCGImage: CGImage
+        if config.exifFrame.isEnabled {
+            let foregroundOnlyLayout = LayoutPlan(
+                sourceWidth: renderLayout.sourceWidth,
+                sourceHeight: renderLayout.sourceHeight,
+                canvasWidth: renderLayout.imageWidth,
+                canvasHeight: renderLayout.imageHeight,
+                imageWidth: renderLayout.imageWidth,
+                imageHeight: renderLayout.imageHeight,
+                offsetX: 0,
+                offsetY: 0,
+                paddedForAspectRatio: false,
+                footerHeight: 0
+            )
+            let sharpForeground = try buildFinalCGImage(
+                from: perceptualFloat,
+                layout: foregroundOnlyLayout,
+                borderColor: config.borderColor,
+                colorSpace: targetOutputSpace
+            )
+            let shotInfo = ExifExtractor.extract(from: sourceProperties)
+            finalCGImage = try ExifFrameRenderer.render(
+                foregroundImage: sharpForeground,
+                layout: renderLayout,
+                shotInfo: shotInfo,
+                style: config.exifFrame,
+                colorSpace: targetOutputSpace
+            )
+        } else {
+            finalCGImage = try buildFinalCGImage(
+                from: perceptualFloat,
+                layout: renderLayout,
+                borderColor: config.borderColor,
+                colorSpace: targetOutputSpace
+            )
+        }
 
         return RenderedOutput(
             cgImage: finalCGImage,

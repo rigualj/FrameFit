@@ -1,0 +1,183 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import Testing
+import UniformTypeIdentifiers
+@testable import FrameFitCore
+
+@Suite("Blurred EXIF Frame")
+struct ExifFrameTests {
+    @Test("ExifExtractor normalizes brands, deduplicates model prefixes, and formats shot settings")
+    func exifExtractorFormatsCameraLensAndExposure() {
+        let sonyProps: [CFString: Any] = [
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFMake: "SONY",
+                kCGImagePropertyTIFFModel: "ILCE-6700"
+            ],
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifLensModel: "FE 300mm F2.8 GM OSS",
+                kCGImagePropertyExifFocalLength: 300.0,
+                kCGImagePropertyExifFNumber: 2.8,
+                kCGImagePropertyExifExposureTime: 1.0 / 1250.0,
+                kCGImagePropertyExifISOSpeedRatings: [125]
+            ]
+        ]
+
+        let sony = ExifExtractor.extract(from: sonyProps)
+        #expect(sony.brand == "SONY")
+        #expect(sony.model == "ILCE-6700")
+        #expect(sony.lens == "FE 300mm F2.8 GM OSS")
+        #expect(sony.focalLength == "300mm")
+        #expect(sony.aperture == "f/2.8")
+        #expect(sony.shutterSpeed == "1/1250s")
+        #expect(sony.iso == "ISO125")
+        #expect(sony.exposureLine == "300mm   f/2.8   1/1250s   ISO125")
+
+        let canonProps: [CFString: Any] = [
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFMake: "Canon",
+                kCGImagePropertyTIFFModel: "Canon EOS R5"
+            ],
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifFocalLength: 50.0,
+                kCGImagePropertyExifFNumber: 4.0,
+                kCGImagePropertyExifExposureTime: 2.5,
+                kCGImagePropertyExifISOSpeedRatings: [400]
+            ]
+        ]
+        let canon = ExifExtractor.extract(from: canonProps)
+        #expect(canon.brand == "CANON")
+        #expect(canon.model == "EOS R5")
+        #expect(canon.aperture == "f/4")
+        #expect(canon.shutterSpeed == "2.5s")
+
+        let nikonProps: [CFString: Any] = [
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFMake: "NIKON CORPORATION",
+                kCGImagePropertyTIFFModel: "NIKON Z 8"
+            ]
+        ]
+        let nikon = ExifExtractor.extract(from: nikonProps)
+        #expect(nikon.brand == "NIKON")
+        #expect(nikon.model == "Z 8")
+        #expect(nikon.exposureLine == nil)
+    }
+
+    @Test("LayoutCalculator reserves blurred margins and EXIF footer within Instagram limits")
+    func layoutCalculatorExifFrameGeometry() throws {
+        var uniformConfig = ExportConfig.from(preset: .instagramCarousel4x5)
+        uniformConfig.exifFrame = .standard
+        let uniform = try LayoutCalculator.calculate(sourceWidth: 4000, sourceHeight: 4000, config: uniformConfig)
+        #expect(uniform.canvasWidth == 1440)
+        #expect(uniform.canvasHeight == 1800)
+        #expect(uniform.footerHeight > 180)
+        #expect(uniform.offsetX > 50)
+        #expect(uniform.offsetY > 40)
+        #expect(uniform.offsetY + uniform.imageHeight <= uniform.canvasHeight - uniform.footerHeight)
+
+        var smartConfig = ExportConfig.from(preset: .instagramSmart)
+        smartConfig.exifFrame = .standard
+        let smartPortrait = try LayoutCalculator.calculate(sourceWidth: 4000, sourceHeight: 6000, config: smartConfig)
+        #expect(smartPortrait.canvasWidth == 1440)
+        #expect(smartPortrait.canvasHeight == 1800) // Clamped to Instagram 4:5 limit so footer is never cropped
+        #expect(smartPortrait.footerHeight > 180)
+    }
+
+    @Test("End-to-end Blurred EXIF Frame renders ambient backdrop and typography while stripping private EXIF")
+    func blurredExifFrameEndToEndRender() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FrameFitExifTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // Build a warm sunset top + dark charcoal bottom photo (similar lighting structure to wildlife/landscape)
+        let w = 1600, h = 1600
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        var bytes = Data(count: w * h * 4)
+        bytes.withUnsafeMutableBytes { raw in
+            let p = raw.bindMemory(to: UInt8.self).baseAddress!
+            for y in 0..<h {
+                let isBottom = y > Int(Double(h) * 0.70)
+                for x in 0..<w {
+                    let i = (y * w + x) * 4
+                    if isBottom {
+                        p[i] = 28; p[i + 1] = 26; p[i + 2] = 24; p[i + 3] = 255
+                    } else {
+                        p[i] = 215; p[i + 1] = 140; p[i + 2] = 75; p[i + 3] = 255
+                    }
+                }
+            }
+        }
+        let cg = CGImage(
+            width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+            space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: CGDataProvider(data: bytes as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+
+        let srcURL = tempDir.appendingPathComponent("hawk_sim.jpg")
+        let dest = CGImageDestinationCreateWithURL(srcURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+        let srcProps: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 1.0,
+            kCGImagePropertyTIFFDictionary: [
+                kCGImagePropertyTIFFMake: "SONY",
+                kCGImagePropertyTIFFModel: "ILCE-6700"
+            ],
+            kCGImagePropertyExifDictionary: [
+                kCGImagePropertyExifLensModel: "FE 300mm F2.8 GM OSS",
+                kCGImagePropertyExifFocalLength: 300.0,
+                kCGImagePropertyExifFNumber: 2.8,
+                kCGImagePropertyExifExposureTime: 1.0 / 1250.0,
+                kCGImagePropertyExifISOSpeedRatings: [125]
+            ],
+            kCGImagePropertyGPSDictionary: [
+                kCGImagePropertyGPSLatitude: 30.2672,
+                kCGImagePropertyGPSLongitude: -97.7431
+            ]
+        ]
+        CGImageDestinationAddImage(dest, cg, srcProps as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let outURL = tempDir.appendingPathComponent("hawk_exif_frame.jpg")
+        var config = ExportConfig.from(preset: .instagramCarousel4x5)
+        config.exifFrame = .standard
+
+        let processor = ImageProcessor()
+        let result = try processor.processFile(at: srcURL, to: outURL, config: config)
+        #expect(result.layout.canvasWidth == 1440)
+        #expect(result.layout.canvasHeight == 1800)
+        #expect(result.layout.footerHeight > 180)
+
+        // Verify output dimensions & that GPS/Lens EXIF were STILL stripped from the file metadata
+        let outSrc = try #require(CGImageSourceCreateWithURL(outURL as CFURL, nil))
+        let outProps = try #require(CGImageSourceCopyPropertiesAtIndex(outSrc, 0, nil) as? [CFString: Any])
+        #expect(outProps[kCGImagePropertyGPSDictionary] == nil)
+        if let outExif = outProps[kCGImagePropertyExifDictionary] as? [CFString: Any] {
+            #expect(outExif[kCGImagePropertyExifLensModel] == nil)
+        }
+
+        // Verify blurred top border carries warm tones (NOT pure white solid border!)
+        let outCG = try #require(CGImageSourceCreateImageAtIndex(outSrc, 0, nil))
+        var outPixels = [UInt8](repeating: 0, count: 1440 * 1800 * 4)
+        let ctx = CGContext(
+            data: &outPixels, width: 1440, height: 1800, bitsPerComponent: 8, bytesPerRow: 1440 * 4,
+            space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        )!
+        ctx.draw(outCG, in: CGRect(x: 0, y: 0, width: 1440, height: 1800))
+
+        // Top-left blurred margin pixel (x=20, y=20) should be warm orange-ish (R > B + 40)
+        let topIdx = (20 * 1440 + 20) * 4
+        #expect(Int(outPixels[topIdx]) > Int(outPixels[topIdx + 2]) + 40)
+
+        // Footer center band should have bright white typography pixels (> 200) over the dark blurred bottom
+        var brightTextPixels = 0
+        for y in 1560..<1780 {
+            for x in 350..<1090 {
+                let idx = (y * 1440 + x) * 4
+                if outPixels[idx] > 200 && outPixels[idx + 1] > 200 && outPixels[idx + 2] > 200 {
+                    brightTextPixels += 1
+                }
+            }
+        }
+        #expect(brightTextPixels > 2000, "Expected crisp white EXIF typography pixels in footer, found \(brightTextPixels)")
+    }
+}

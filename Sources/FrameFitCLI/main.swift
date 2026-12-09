@@ -68,6 +68,7 @@ struct FrameFitCLI {
         var customSubfolder: String?
         var borderColor = BorderColor.pureWhite
         var marginPercent: Double?
+        var exifFrame = ExifFrameStyle.disabled
         var outputFormat: OutputFormat?
         var qualityPercent: Double?
         var sharpening = SharpeningLevel.medium
@@ -155,6 +156,45 @@ struct FrameFitCLI {
                     throw CLIError.invalidValue(arg, "'\(val)'. Use keep-copyright, strip-all, or preserve-all.")
                 }
 
+            case "--exif-frame", "--blur-frame":
+                exifFrame.isEnabled = true
+
+            case "--exif-no-lens":
+                exifFrame.isEnabled = true
+                exifFrame.showLens = false
+
+            case "--exif-no-camera":
+                exifFrame.isEnabled = true
+                exifFrame.showCameraModel = false
+
+            case "--exif-no-exposure":
+                exifFrame.isEnabled = true
+                exifFrame.showExposureSettings = false
+
+            case "--exif-blur":
+                let val = try nextValue(for: arg)
+                guard let num = Double(val), num >= 0.2, num <= 1.0 else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Expected blur strength between 0.2 and 1.0.")
+                }
+                exifFrame.isEnabled = true
+                exifFrame.blurIntensity = num
+
+            case "--exif-text":
+                let val = try nextValue(for: arg)
+                guard let mode = ExifFrameTextAppearance.parse(val) else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Use auto, light, or dark.")
+                }
+                exifFrame.isEnabled = true
+                exifFrame.textAppearance = mode
+
+            case "--exif-square-corners":
+                exifFrame.isEnabled = true
+                exifFrame.roundedCorners = false
+
+            case "--exif-no-shadow":
+                exifFrame.isEnabled = true
+                exifFrame.dropShadow = false
+
             case "--copyright":
                 copyrightOverride = try nextValue(for: arg)
 
@@ -199,6 +239,7 @@ struct FrameFitCLI {
         if let customSubfolder { config.subfolderName = customSubfolder }
         config.borderColor = borderColor
         if let marginPercent { config.galleryMarginPercent = marginPercent }
+        config.exifFrame = exifFrame
         if let outputFormat { config.outputFormat = outputFormat }
         if let qualityPercent { config.jpegQuality = qualityPercent }
         config.sharpening = sharpening
@@ -226,10 +267,15 @@ struct FrameFitCLI {
             print("FrameFit · \(cmd.preset.name)")
             print("  Source : \(cmd.inputFolder.path)")
             print("  Output : \(outputFolder.path)")
-            let marginLabel = cmd.config.galleryMarginPercent > 0
-                ? String(format: "%.1f%% gallery mat", cmd.config.galleryMarginPercent * 100)
-                : "none"
-            print("  Border : \(cmd.config.borderColor.hexString) (margin: \(marginLabel))")
+            if cmd.config.exifFrame.isEnabled {
+                let lensLabel = cmd.config.exifFrame.showLens ? "camera + lens + EXIF" : "camera + EXIF"
+                print("  Frame  : Blurred EXIF Frame (\(lensLabel) · text: \(cmd.config.exifFrame.textAppearance.displayName))")
+            } else {
+                let marginLabel = cmd.config.galleryMarginPercent > 0
+                    ? String(format: "%.1f%% gallery mat", cmd.config.galleryMarginPercent * 100)
+                    : "none"
+                print("  Border : \(cmd.config.borderColor.hexString) (margin: \(marginLabel))")
+            }
             let formatLabel: String = switch cmd.config.outputFormat {
             case .jpegFullChroma: "JPEG 4:4:4 (Full Chroma)"
             case .jpegBalanced: "JPEG 4:2:0 (\(Int(round(cmd.config.jpegQuality * 100)))%)"
@@ -335,6 +381,12 @@ struct FrameFitCLI {
           -o, --subfolder <name>     Output subfolder name inside <folder> (default: per preset)
           -b, --border <color>       Border color: white, cream, black, charcoal, or #RRGGBB (default: white)
           -m, --margin <percent>     Optional gallery mat margin 0–25% (default: 0)
+              --exif-frame           Enable Blurred EXIF Frame style (camera, lens & shot EXIF overlay)
+              --exif-no-lens         Hide lens line in Blurred EXIF Frame
+              --exif-blur <0.2-1.0>  Blurred backdrop intensity (default: 0.72)
+              --exif-text <mode>     EXIF text contrast: auto (default), light, or dark
+              --exif-square-corners  Use sharp corners instead of rounded photo card corners
+              --exif-no-shadow       Disable drop shadow behind foreground photo card
           -f, --format <fmt>         Output format: jpeg-444 (default, full chroma), jpeg, or png
           -q, --quality <50-100>     Custom JPEG quality (switches to 4:2:0 if < 100)
           -s, --sharpen <level>      Output sharpening: off, low, standard (default), high, or float

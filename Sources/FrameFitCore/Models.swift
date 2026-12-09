@@ -231,6 +231,114 @@ public enum MetadataPolicy: String, Sendable, Codable, CaseIterable, Identifiabl
     }
 }
 
+/// Controls text contrast mode for the Blurred EXIF Frame overlay.
+public enum ExifFrameTextAppearance: String, Sendable, Codable, CaseIterable, Identifiable, Hashable {
+    case auto = "auto"
+    case light = "light"
+    case dark = "dark"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .auto: return "Auto Contrast"
+        case .light: return "Light Text"
+        case .dark: return "Dark Text"
+        }
+    }
+
+    public static func parse(_ string: String) -> ExifFrameTextAppearance? {
+        switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "auto": return .auto
+        case "light", "white": return .light
+        case "dark", "black": return .dark
+        default: return nil
+        }
+    }
+}
+
+/// Toggleable blurred ambient frame with camera, lens, and EXIF shot typography.
+public struct ExifFrameStyle: Sendable, Codable, Equatable, Hashable {
+    public var isEnabled: Bool
+    public var showCameraModel: Bool
+    public var showLens: Bool
+    public var showExposureSettings: Bool
+    /// Normalized blur strength (0.20 to 1.00). Default 0.72 produces a creamy, photographic backdrop.
+    public var blurIntensity: Double
+    public var roundedCorners: Bool
+    public var dropShadow: Bool
+    public var textAppearance: ExifFrameTextAppearance
+
+    public init(
+        isEnabled: Bool = false,
+        showCameraModel: Bool = true,
+        showLens: Bool = true,
+        showExposureSettings: Bool = true,
+        blurIntensity: Double = 0.72,
+        roundedCorners: Bool = true,
+        dropShadow: Bool = true,
+        textAppearance: ExifFrameTextAppearance = .auto
+    ) {
+        self.isEnabled = isEnabled
+        self.showCameraModel = showCameraModel
+        self.showLens = showLens
+        self.showExposureSettings = showExposureSettings
+        self.blurIntensity = min(max(blurIntensity, 0.20), 1.0)
+        self.roundedCorners = roundedCorners
+        self.dropShadow = dropShadow
+        self.textAppearance = textAppearance
+    }
+
+    public static let disabled = ExifFrameStyle(isEnabled: false)
+    public static let standard = ExifFrameStyle(isEnabled: true)
+}
+
+/// Normalized camera, lens, and exposure data extracted from source EXIF/TIFF metadata.
+public struct ExifShotInfo: Sendable, Equatable {
+    public let brand: String?
+    public let model: String?
+    public let lens: String?
+    public let focalLength: String?
+    public let aperture: String?
+    public let shutterSpeed: String?
+    public let iso: String?
+
+    public init(
+        brand: String? = nil,
+        model: String? = nil,
+        lens: String? = nil,
+        focalLength: String? = nil,
+        aperture: String? = nil,
+        shutterSpeed: String? = nil,
+        iso: String? = nil
+    ) {
+        self.brand = brand
+        self.model = model
+        self.lens = lens
+        self.focalLength = focalLength
+        self.aperture = aperture
+        self.shutterSpeed = shutterSpeed
+        self.iso = iso
+    }
+
+    public var exposureItems: [String] {
+        [focalLength, aperture, shutterSpeed, iso].compactMap { $0 }.filter { !$0.isEmpty }
+    }
+
+    public var exposureLine: String? {
+        let items = exposureItems
+        return items.isEmpty ? nil : items.joined(separator: "   ")
+    }
+
+    public var hasCameraLine: Bool {
+        (brand != nil && !(brand?.isEmpty ?? true)) || (model != nil && !(model?.isEmpty ?? true))
+    }
+
+    public var hasAnyInfo: Bool {
+        hasCameraLine || (lens != nil && !(lens?.isEmpty ?? true)) || exposureLine != nil
+    }
+}
+
 /// Complete configuration for an export run.
 public struct ExportConfig: Sendable, Codable, Equatable {
     public var fitMode: FitMode
@@ -238,6 +346,8 @@ public struct ExportConfig: Sendable, Codable, Equatable {
     public var borderColor: BorderColor
     /// Optional aesthetic gallery border around the photo, expressed as a fraction of the short edge (0.0 to 0.25).
     public var galleryMarginPercent: Double
+    /// Toggleable blurred photo frame with camera, lens, and exposure EXIF footer overlay.
+    public var exifFrame: ExifFrameStyle
     /// Output encoding format & chroma subsampling mode. Default is 4:4:4 full-chroma JPEG.
     public var outputFormat: OutputFormat
     /// JPEG compression quality (0.50 to 1.00) used when `outputFormat == .jpegBalanced`.
@@ -258,6 +368,7 @@ public struct ExportConfig: Sendable, Codable, Equatable {
         subfolderName: String = "instagram",
         borderColor: BorderColor = .pureWhite,
         galleryMarginPercent: Double = 0.0,
+        exifFrame: ExifFrameStyle = .disabled,
         outputFormat: OutputFormat = .jpegFullChroma,
         jpegQuality: Double = 0.92,
         sharpening: SharpeningLevel = .medium,
@@ -272,6 +383,7 @@ public struct ExportConfig: Sendable, Codable, Equatable {
         self.subfolderName = subfolderName
         self.borderColor = borderColor
         self.galleryMarginPercent = min(max(galleryMarginPercent, 0.0), 0.25)
+        self.exifFrame = exifFrame
         self.outputFormat = outputFormat
         self.jpegQuality = min(max(jpegQuality, 0.50), 1.0)
         self.sharpening = sharpening
@@ -289,6 +401,7 @@ public struct ExportConfig: Sendable, Codable, Equatable {
             subfolderName: preset.defaultSubfolder,
             borderColor: .pureWhite,
             galleryMarginPercent: preset.defaultMarginPercent,
+            exifFrame: .disabled,
             outputFormat: .jpegFullChroma,
             jpegQuality: preset.recommendedQuality,
             sharpening: .medium,
@@ -313,6 +426,32 @@ public struct LayoutPlan: Sendable, Equatable {
     public let offsetX: Int
     public let offsetY: Int
     public let paddedForAspectRatio: Bool
+    /// Height in pixels reserved at the bottom of the canvas for the EXIF frame footer (0 when disabled).
+    public let footerHeight: Int
+
+    public init(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        canvasWidth: Int,
+        canvasHeight: Int,
+        imageWidth: Int,
+        imageHeight: Int,
+        offsetX: Int,
+        offsetY: Int,
+        paddedForAspectRatio: Bool,
+        footerHeight: Int = 0
+    ) {
+        self.sourceWidth = sourceWidth
+        self.sourceHeight = sourceHeight
+        self.canvasWidth = canvasWidth
+        self.canvasHeight = canvasHeight
+        self.imageWidth = imageWidth
+        self.imageHeight = imageHeight
+        self.offsetX = offsetX
+        self.offsetY = offsetY
+        self.paddedForAspectRatio = paddedForAspectRatio
+        self.footerHeight = footerHeight
+    }
 
     public var hasBorders: Bool {
         canvasWidth > imageWidth || canvasHeight > imageHeight

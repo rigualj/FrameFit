@@ -165,6 +165,120 @@ struct ContentView: View {
             Label("Borders & Framing", systemImage: "rectangle.inset.filled")
                 .font(.headline)
 
+            // Prominent toggle for the Blurred EXIF Frame style
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $viewModel.exifFrameEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Blurred EXIF Frame")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Ambient blurred backdrop with camera, lens & shot EXIF")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+            }
+            .padding(10)
+            .background(
+                viewModel.exifFrameEnabled
+                    ? Color.accentColor.opacity(0.10)
+                    : Color.primary.opacity(0.04),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+
+            if viewModel.exifFrameEnabled {
+                exifFrameControls
+            } else {
+                solidBorderControls
+            }
+        }
+    }
+
+    private var exifFrameControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let meta = viewModel.previewSourceMeta {
+                let info = meta.shotInfo
+                VStack(alignment: .leading, spacing: 2) {
+                    if info.hasAnyInfo {
+                        let header = [info.brand, info.model].compactMap { $0 }.joined(separator: " | ")
+                        if !header.isEmpty {
+                            Text(header)
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                        }
+                        if let lens = info.lens {
+                            Text(lens)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        if let exp = info.exposureLine {
+                            Text(exp)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Text("No camera EXIF detected in selected photo")
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle("Show Camera Model", isOn: $viewModel.exifShowCameraModel)
+                Toggle("Show Lens", isOn: $viewModel.exifShowLens)
+                Toggle("Show Shot Settings (mm, f/, shutter, ISO)", isOn: $viewModel.exifShowExposureSettings)
+                Toggle("Rounded Photo Corners", isOn: $viewModel.exifRoundedCorners)
+                Toggle("Photo Drop Shadow", isOn: $viewModel.exifDropShadow)
+            }
+            .font(.caption)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Backdrop Blur")
+                        .font(.caption)
+                    Spacer()
+                    Text("\(Int(round(viewModel.exifBlurIntensity * 100)))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $viewModel.exifBlurIntensity, in: 0.20...1.0, step: 0.05)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("EXIF Text Contrast")
+                    .font(.caption)
+                Picker("Text Contrast", selection: $viewModel.exifTextAppearance) {
+                    Text("Auto").tag(ExifFrameTextAppearance.auto)
+                    Text("Light").tag(ExifFrameTextAppearance.light)
+                    Text("Dark").tag(ExifFrameTextAppearance.dark)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Extra Frame Margin")
+                        .font(.caption)
+                    Spacer()
+                    Text(viewModel.galleryMarginPercent == 0
+                         ? "Default"
+                         : String(format: "%.1f%%", viewModel.galleryMarginPercent))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $viewModel.galleryMarginPercent, in: 0...15, step: 0.5)
+            }
+        }
+    }
+
+    private var solidBorderControls: some View {
+        VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text("Border Color")
@@ -465,7 +579,14 @@ struct ContentView: View {
                 .padding(.vertical, 4)
                 .background(Color.white.opacity(0.08), in: Capsule())
 
-                if layout.hasBorders {
+                if viewModel.exifFrameEnabled {
+                    Text("Blurred EXIF Frame · Photo \(layout.imageWidth)×\(layout.imageHeight)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.purple)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.purple.opacity(0.16), in: Capsule())
+                } else if layout.hasBorders {
                     Text("Bordered · Photo \(layout.imageWidth)×\(layout.imageHeight)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.orange)

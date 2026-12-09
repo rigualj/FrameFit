@@ -57,6 +57,12 @@ framefit ~/Photos/Kyoto -p instagram-4x5 -b white -m 4
 # Lossless PNG export with High sharpening
 framefit ~/Photos/Kyoto -p instagram-4x5 -f png -s high
 
+# Blurred EXIF Frame (ambient blurred backdrop + camera, lens & exposure overlay)
+framefit ~/Photos/Kyoto -p instagram-4x5 --exif-frame
+
+# Blurred EXIF Frame without the lens line
+framefit ~/Photos/Kyoto -p instagram-4x5 --exif-frame --exif-no-lens
+
 # Classic 1080x1350 carousel
 framefit ~/Photos/Kyoto -p 1080-4x5 -b white
 

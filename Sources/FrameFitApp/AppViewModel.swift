@@ -53,6 +53,31 @@ final class AppViewModel {
         didSet { schedulePreviewRefresh() }
     }
 
+    var exifFrameEnabled: Bool = false {
+        didSet { schedulePreviewRefresh() }
+    }
+    var exifShowCameraModel: Bool = true {
+        didSet { schedulePreviewRefresh() }
+    }
+    var exifShowLens: Bool = true {
+        didSet { schedulePreviewRefresh() }
+    }
+    var exifShowExposureSettings: Bool = true {
+        didSet { schedulePreviewRefresh() }
+    }
+    var exifBlurIntensity: Double = 0.72 {
+        didSet { schedulePreviewRefresh() }
+    }
+    var exifRoundedCorners: Bool = true {
+        didSet { schedulePreviewRefresh() }
+    }
+    var exifDropShadow: Bool = true {
+        didSet { schedulePreviewRefresh() }
+    }
+    var exifTextAppearance: ExifFrameTextAppearance = .auto {
+        didSet { schedulePreviewRefresh() }
+    }
+
     var outputFormat: OutputFormat = .jpegFullChroma
     var jpegQuality: Double = 0.93
     var sharpening: SharpeningLevel = .medium {
@@ -101,6 +126,16 @@ final class AppViewModel {
             subfolderName: subfolderName,
             borderColor: borderColor,
             galleryMarginPercent: galleryMarginPercent / 100.0,
+            exifFrame: ExifFrameStyle(
+                isEnabled: exifFrameEnabled,
+                showCameraModel: exifShowCameraModel,
+                showLens: exifShowLens,
+                showExposureSettings: exifShowExposureSettings,
+                blurIntensity: exifBlurIntensity,
+                roundedCorners: exifRoundedCorners,
+                dropShadow: exifDropShadow,
+                textAppearance: exifTextAppearance
+            ),
             outputFormat: outputFormat,
             jpegQuality: jpegQuality,
             sharpening: sharpening,
