@@ -56,18 +56,25 @@ public final class BatchProcessor: Sendable {
         return outputFolder.appendingPathComponent("\(baseName).\(format.fileExtension)", isDirectory: false)
     }
 
-    /// Processes all discovered images in `inputFolder` into `<inputFolder>/<subfolderName>/`.
+    /// Processes all discovered images (or a specific `onlyFiles` subset) in `inputFolder`
+    /// into `<inputFolder>/<subfolderName>/`.
     public func processFolder(
         at inputFolder: URL,
         config: ExportConfig,
+        onlyFiles: [URL]? = nil,
         maxConcurrency: Int? = nil,
         onProgress: (@Sendable (BatchProgress) -> Void)? = nil
     ) async throws -> BatchSummary {
         let startTime = CFAbsoluteTimeGetCurrent()
-        let files = try discoverImages(
-            in: inputFolder,
-            includeAllImageFormats: config.includeAllImageFormats
-        )
+        let files: [URL]
+        if let onlyFiles {
+            files = onlyFiles
+        } else {
+            files = try discoverImages(
+                in: inputFolder,
+                includeAllImageFormats: config.includeAllImageFormats
+            )
+        }
         guard !files.isEmpty else {
             throw FrameFitError.noMatchingImagesFound(inputFolder)
         }
@@ -156,11 +163,12 @@ public final class BatchProcessor: Sendable {
         )
     }
 
-    /// Exports `inputFolder` across multiple platform targets sequentially (with per-target parallel workers),
+    /// Exports `inputFolder` (or a specific `onlyFiles` subset) across multiple platform targets,
     /// writing each target into its own subfolder and emitting unified progress.
     public func processFolderMultiTarget(
         at inputFolder: URL,
         targets: [MultiTargetSpec],
+        onlyFiles: [URL]? = nil,
         maxConcurrency: Int? = nil,
         onProgress: (@Sendable (MultiBatchProgress) -> Void)? = nil
     ) async throws -> MultiBatchSummary {
@@ -169,10 +177,15 @@ public final class BatchProcessor: Sendable {
             throw FrameFitError.inputFolderNotFound(inputFolder)
         }
 
-        let files = try discoverImages(
-            in: inputFolder,
-            includeAllImageFormats: firstTarget.config.includeAllImageFormats
-        )
+        let files: [URL]
+        if let onlyFiles {
+            files = onlyFiles
+        } else {
+            files = try discoverImages(
+                in: inputFolder,
+                includeAllImageFormats: firstTarget.config.includeAllImageFormats
+            )
+        }
         guard !files.isEmpty else {
             throw FrameFitError.noMatchingImagesFound(inputFolder)
         }
@@ -189,6 +202,7 @@ public final class BatchProcessor: Sendable {
             let summary = try await processFolder(
                 at: inputFolder,
                 config: spec.config,
+                onlyFiles: files,
                 maxConcurrency: maxConcurrency
             ) { progress in
                 onProgress?(MultiBatchProgress(

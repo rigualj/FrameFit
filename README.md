@@ -69,6 +69,9 @@ framefit ~/Photos/Pano -p instagram-4x5 --split 2
 # Multi-target export: export one folder to Instagram, Reddit 4K, and Stories in one command
 framefit ~/Photos/Kyoto -p instagram-4x5,reddit-4096,stories-tiktok
 
+# Export just a single photo (or multiple specific photos) directly
+framefit ~/Photos/Kyoto/hero.jpg -p instagram-4x5 --split 2
+
 # Classic 1080x1350 carousel
 framefit ~/Photos/Kyoto -p 1080-4x5 -b white
 

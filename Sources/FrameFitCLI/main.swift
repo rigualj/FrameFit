@@ -36,21 +36,22 @@ struct FrameFitCLI {
 
     struct ParsedCommand {
         let inputFolder: URL
+        let onlyFiles: [URL]?
         let targets: [MultiTargetSpec]
         let dryRun: Bool
         let quiet: Bool
     }
 
     enum CLIError: Error, LocalizedError {
-        case missingFolder
+        case missingInput
         case unknownFlag(String)
         case missingValue(String)
         case invalidValue(String, String)
 
         var errorDescription: String? {
             switch self {
-            case .missingFolder:
-                return "Please specify an input folder path."
+            case .missingInput:
+                return "Please specify a folder path or one or more image file paths."
             case .unknownFlag(let flag):
                 return "Unknown option: \(flag)"
             case .missingValue(let flag):
@@ -62,7 +63,7 @@ struct FrameFitCLI {
     }
 
     static func parseArguments(_ args: [String]) throws -> ParsedCommand {
-        var folderPath: String?
+        var inputPaths: [String] = []
         var presets: [PlatformPreset] = []
         var customSubfolder: String?
         var borderColor = BorderColor.pureWhite
@@ -263,25 +264,40 @@ struct FrameFitCLI {
             default:
                 if arg.hasPrefix("-") {
                     throw CLIError.unknownFlag(arg)
-                } else if folderPath == nil {
-                    folderPath = arg
                 } else {
-                    throw CLIError.unknownFlag(arg)
+                    inputPaths.append(arg)
                 }
             }
             i += 1
         }
 
-        guard let rawPath = folderPath else {
-            throw CLIError.missingFolder
+        guard !inputPaths.isEmpty else {
+            throw CLIError.missingInput
         }
 
         if presets.isEmpty {
             presets = [.instagramSmart]
         }
 
-        let expandedPath = NSString(string: rawPath).expandingTildeInPath
-        let inputURL = URL(fileURLWithPath: expandedPath).standardizedFileURL
+        let resolvedURLs = inputPaths.map { raw in
+            URL(fileURLWithPath: NSString(string: raw).expandingTildeInPath).standardizedFileURL
+        }
+
+        let inputURL: URL
+        let onlyFiles: [URL]?
+        if resolvedURLs.count == 1 {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: resolvedURLs[0].path, isDirectory: &isDir), isDir.boolValue {
+                inputURL = resolvedURLs[0]
+                onlyFiles = nil
+            } else {
+                inputURL = resolvedURLs[0].deletingLastPathComponent()
+                onlyFiles = resolvedURLs
+            }
+        } else {
+            inputURL = resolvedURLs[0].deletingLastPathComponent()
+            onlyFiles = resolvedURLs
+        }
 
         let targets: [MultiTargetSpec] = presets.map { preset in
             var config = ExportConfig.from(preset: preset)
@@ -306,6 +322,7 @@ struct FrameFitCLI {
 
         return ParsedCommand(
             inputFolder: inputURL,
+            onlyFiles: onlyFiles,
             targets: targets,
             dryRun: dryRun,
             quiet: quiet
@@ -353,10 +370,15 @@ struct FrameFitCLI {
             }
 
             if cmd.dryRun {
-                let files = try batch.discoverImages(
-                    in: cmd.inputFolder,
-                    includeAllImageFormats: target.config.includeAllImageFormats
-                )
+                let files: [URL]
+                if let onlyFiles = cmd.onlyFiles {
+                    files = onlyFiles
+                } else {
+                    files = try batch.discoverImages(
+                        in: cmd.inputFolder,
+                        includeAllImageFormats: target.config.includeAllImageFormats
+                    )
+                }
                 guard !files.isEmpty else {
                     throw FrameFitError.noMatchingImagesFound(cmd.inputFolder)
                 }
@@ -381,7 +403,11 @@ struct FrameFitCLI {
                 continue
             }
 
-            let summary = try await batch.processFolder(at: cmd.inputFolder, config: target.config) { progress in
+            let summary = try await batch.processFolder(
+                at: cmd.inputFolder,
+                config: target.config,
+                onlyFiles: cmd.onlyFiles
+            ) { progress in
                 guard !cmd.quiet else { return }
                 if let res = progress.latestResult {
                     let status: String
@@ -461,7 +487,7 @@ struct FrameFitCLI {
         FrameFit — Photographer-grade batch image resizer & framing for social platforms
 
         USAGE:
-          framefit <folder> [options]
+          framefit <folder|image...> [options]
           framefit presets
 
         OPTIONS:

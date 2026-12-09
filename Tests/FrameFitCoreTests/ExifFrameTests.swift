@@ -356,4 +356,39 @@ struct ExifFrameTests {
         #expect(igMeta.width == 1440 && igMeta.height == 1800)
         #expect(rdMeta.width == 2048 && rdMeta.height == 1365)
     }
+
+    @Test("BatchProcessor selective export processes strictly the requested files")
+    func selectiveSingleAndSubsetExport() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FrameFitSelectiveTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let bytes = Data(repeating: 120, count: 1200 * 1200 * 4)
+        let cg = CGImage(
+            width: 1200, height: 1200, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 1200 * 4,
+            space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: CGDataProvider(data: bytes as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+
+        var urls: [URL] = []
+        for name in ["A.jpg", "B.jpg", "C.jpg"] {
+            let url = tempDir.appendingPathComponent(name)
+            let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+            CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+            #expect(CGImageDestinationFinalize(dest))
+            urls.append(url)
+        }
+
+        let batch = BatchProcessor()
+        let config = ExportConfig.from(preset: .instagramCarousel4x5)
+        let summary = try await batch.processFolder(at: tempDir, config: config, onlyFiles: [urls[1]])
+
+        #expect(summary.processedCount == 1)
+        #expect(summary.failedCount == 0)
+        #expect(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("instagram-4x5/B.jpg").path))
+        #expect(!FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("instagram-4x5/A.jpg").path))
+        #expect(!FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("instagram-4x5/C.jpg").path))
+    }
 }
