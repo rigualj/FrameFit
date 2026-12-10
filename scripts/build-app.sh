@@ -7,7 +7,7 @@ APP_BUNDLE="$DIST_DIR/FrameFit.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
-VERSION="1.0.0"
+VERSION="1.1.0"
 
 echo "Building FrameFit v$VERSION (release)..."
 swift build -c release ${SWIFT_BUILD_FLAGS:-} --package-path "$ROOT_DIR"
@@ -50,7 +50,7 @@ cat > "$CONTENTS_DIR/Info.plist" << EOF
     <key>CFBundleShortVersionString</key>
     <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
