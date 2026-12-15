@@ -1,19 +1,39 @@
 # FrameFit
 
-**FrameFit** is a native macOS app and CLI built for photographers who want crisp, color-accurate batch resizing and border framing for Instagram, TikTok, and Reddit—without sacrificing image quality.
+**FrameFit** is a native macOS app and CLI built for photographers who want crisp, color-accurate batch resizing, gallery/EXIF framing, seamless carousel splits, and one-click AirDrop to iPhone—without sacrificing image quality.
 
-## Why Photographers Care About This Pipeline
+---
 
-Every image passes through a color-managed, high-precision native macOS pipeline (`Accelerate / vImage`, `CoreGraphics`, and `ImageIO` — zero external dependencies):
+## Download & Install (macOS 14+ · Universal Apple Silicon & Intel)
 
-1. **Color-Managed Linear-Light Decoding** — Decodes full-size JPEGs (sRGB, Display P3, Adobe RGB, ProPhoto RGB) via Apple ColorSync into 32-bit floating-point linear light (`linearSRGB`).
-2. **Lossless EXIF Orientation** — Rotates/flips pixels upright before resizing so vertical shots never export sideways.
-3. **Linear-Light Lanczos5 Resampling** — Uses `vImage`'s 5-lobed Lanczos filter (`kvImageHighQualityResampling`) in linear light to avoid dark gamma-halos and aliasing on fine detail (foliage, hair, skies, architecture).
-4. **sRGB ICC Conversion** — Converts cleanly to standard `sRGB IEC61966-2.1` so colors match accurately on Instagram, TikTok, and Reddit.
-5. **Dual-Frequency Screen Sharpening** — Rec.709 luminance-only micro-acutance (`~0.5px`) + subtle local clarity with smoothstep sky/bokeh noise masking and asymmetric bright-halo suppression. `Standard` is calibrated to match Lightroom's *Sharpen for Screen: Standard*.
-6. **Full `4:4:4` Chroma & Lossless PNG** — Defaults to `4:4:4` full-chroma JPEG (eliminating `4:2:0` color edge softening), with options for custom-quality `4:2:0` JPEG or lossless `PNG`.
-7. **TPDF Dithering & Crisp Borders** — Subtle triangular-PDF dithering prevents 8-bit sky banding before compositing centered onto exact pixel borders.
-8. **Privacy-Aware Metadata** — Defaults to stripping GPS coordinates and camera EXIF while preserving Copyright & Artist tags (with options to strip all or preserve all).
+1. Download the latest **`FrameFit-vX.Y.Z-macOS.dmg`** from [**GitHub Releases**](https://github.com/rigualj/FrameFit/releases/latest).
+2. Double-click the `.dmg` and drag **FrameFit.app** into your **Applications** folder.
+3. **First-time macOS Gatekeeper notice:** Because FrameFit is distributed directly without a paid Apple Developer ID certificate, macOS may show a warning on first launch. To open it:
+   - Open **System Settings → Privacy & Security**, scroll down, and click **Open Anyway** next to *FrameFit*, **or**
+   - Run this once in Terminal:
+     ```bash
+     xattr -cr /Applications/FrameFit.app
+     ```
+4. *(Optional CLI)* To use `framefit` from Terminal, copy the `framefit` binary from the DMG into `/opt/homebrew/bin/framefit` (Apple Silicon) or `/usr/local/bin/framefit` (Intel).
+
+---
+
+## Key Features
+
+- **Photographer-Grade Resizing Engine** — Zero external dependencies; built natively on Apple `Accelerate / vImage`, `CoreGraphics`, `CoreText`, and `ImageIO`:
+  1. **Color-Managed Linear-Light Decoding** — Decodes sRGB, Display P3, Adobe RGB, and ProPhoto RGB JPEGs via Apple ColorSync into 32-bit float linear light (`linearSRGB`).
+  2. **Lossless EXIF Orientation** — Rotates/flips pixels upright before resizing.
+  3. **Linear-Light Lanczos5 Resampling** — Avoids dark gamma-halos and aliasing on fine detail (foliage, hair, skies, architecture).
+  4. **sRGB ICC Conversion** — Accurate colors across Instagram, TikTok, and Reddit.
+  5. **Dual-Frequency Screen Sharpening** — Luminance-only micro-acutance + subtle local clarity with sky noise masking and bright-halo suppression (`Standard` calibrated to Lightroom's *Sharpen for Screen: Standard*).
+  6. **Full `4:4:4` Chroma & Lossless PNG** — Defaults to `4:4:4` full-chroma JPEG, with custom-quality `4:2:0` JPEG and lossless `PNG` options.
+  7. **TPDF Dithering & Privacy-Aware Metadata** — Eliminates 8-bit sky banding and strips GPS/camera EXIF by default while keeping Copyright & Artist tags.
+- **EXIF & Caption Frames** — Toggle a **Blurred Photo** ambient backdrop or **Solid Gallery Mat** (`White`, `Gallery Cream`, `Charcoal`, `Black`, or custom color) overlaying normalized camera brand/model, optional lens, shot exposure (`mm`, `f/`, shutter, `ISO`), and an optional custom handle/caption (`@yourhandle`), with automatic light/dark contrast.
+- **Seamless Carousel Split + Interactive Drag Reframing** — Slice wide 3:2 or panoramic photos across **2 or 3** seamless slides (`_01`, `_02`, `_03`) with live cut guides and direct drag-to-reframe (automatically vertical or horizontal) remembered per photo.
+- **Single, Selective & Multi-Target Export + Built-In AirDrop** — Export an entire folder across multiple platforms in one click, or `⌘-Click` / check / right-click individual photos to **Export & AirDrop** straight to your iPhone.
+- **Lightroom-Style Filmstrip Navigation** — Use `←` / `→` arrow keys (`⇧+←/→` to extend selection, `Esc`/`Return` to leave text fields) to browse your shoot smoothly.
+
+---
 
 ## Built-in Platform Presets
 
@@ -32,18 +52,7 @@ Every image passes through a color-managed, high-precision native macOS pipeline
 | `reddit-2048` | Reddit Standard | Max `2048px` long edge · Original aspect ratio | `reddit-2048/` |
 | `reddit-4096` | Reddit High-Res | Max `4096px` long edge · Photography subreddits | `reddit-4096/` |
 
-## Building & Packaging
-
-```bash
-# Build release macOS app (dist/FrameFit.app) + CLI (dist/framefit)
-./scripts/build-app.sh
-```
-
-Optional installation:
-```bash
-cp -R dist/FrameFit.app /Applications/
-cp dist/framefit /usr/local/bin/framefit
-```
+---
 
 ## CLI Usage
 
@@ -54,30 +63,29 @@ framefit ~/Photos/Kyoto
 # Uniform 1440x1800 carousel with 4% gallery white mat
 framefit ~/Photos/Kyoto -p instagram-4x5 -b white -m 4
 
-# Lossless PNG export with High sharpening
-framefit ~/Photos/Kyoto -p instagram-4x5 -f png -s high
-
 # Blurred EXIF Frame with custom handle
 framefit ~/Photos/Kyoto -p instagram-4x5 --exif-frame --caption "@yourhandle"
 
-# Solid Gallery Mat EXIF Frame (Leica/Polaroid print look on gallery cream mat)
+# Solid Gallery Mat EXIF Frame (archival print look on gallery cream mat)
 framefit ~/Photos/Kyoto -p instagram-4x5 --exif-solid -b cream --caption "@yourhandle"
 
-# Seamless 2-slide carousel split for wide 3:2 or panoramic photos (_01.jpg, _02.jpg)
-framefit ~/Photos/Pano -p instagram-4x5 --split 2
+# Seamless 2-slide carousel split with custom vertical/horizontal crop offset (-1.0 to 1.0)
+framefit ~/Photos/Pano/hero.jpg -p instagram-4x5 --split 2 --split-offset -0.35
 
 # Multi-target export: export one folder to Instagram, Reddit 4K, and Stories in one command
 framefit ~/Photos/Kyoto -p instagram-4x5,reddit-4096,stories-tiktok
 
-# Export just a single photo (or multiple specific photos) directly
-framefit ~/Photos/Kyoto/hero.jpg -p instagram-4x5 --split 2
-
-# Classic 1080x1350 carousel
-framefit ~/Photos/Kyoto -p 1080-4x5 -b white
-
-# Preview computed dimensions without writing files
-framefit ~/Photos/Kyoto --dry-run
-
-# List all presets
+# List all built-in presets
 framefit presets
 ```
+
+---
+
+## Building from Source
+
+```bash
+# Build Universal macOS App (dist/FrameFit.app), CLI (dist/framefit), DMG, and ZIP
+./scripts/build-app.sh
+```
+
+Automated GitHub Releases: pushing any version tag (e.g. `git tag v1.3.0 && git push origin v1.3.0`) triggers [release.yml](.github/workflows/release.yml) to test, build a Universal macOS DMG + ZIP, and publish the release automatically.

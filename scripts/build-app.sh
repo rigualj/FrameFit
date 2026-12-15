@@ -7,12 +7,29 @@ APP_BUNDLE="$DIST_DIR/FrameFit.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
 RESOURCES_DIR="$CONTENTS_DIR/Resources"
-VERSION="1.1.0"
+VERSION="${VERSION:-1.2.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-3}"
+UNIVERSAL="${UNIVERSAL:-1}"
 
-echo "Building FrameFit v$VERSION (release)..."
-swift build -c release ${SWIFT_BUILD_FLAGS:-} --package-path "$ROOT_DIR"
+ARCH_FLAGS=()
+if [[ "$UNIVERSAL" == "1" ]]; then
+    ARCH_FLAGS=(--arch arm64 --arch x86_64)
+    echo "Building FrameFit v$VERSION (Universal: Apple Silicon + Intel)..."
+else
+    echo "Building FrameFit v$VERSION (native arch)..."
+fi
 
-BIN_DIR="$(swift build -c release ${SWIFT_BUILD_FLAGS:-} --show-bin-path --package-path "$ROOT_DIR")"
+if ! swift build -c release ${SWIFT_BUILD_FLAGS:-} "${ARCH_FLAGS[@]}" --package-path "$ROOT_DIR"; then
+    if [[ "$UNIVERSAL" == "1" ]]; then
+        echo "Universal build failed on this SDK; falling back to native architecture..."
+        ARCH_FLAGS=()
+        swift build -c release ${SWIFT_BUILD_FLAGS:-} --package-path "$ROOT_DIR"
+    else
+        exit 1
+    fi
+fi
+
+BIN_DIR="$(swift build -c release ${SWIFT_BUILD_FLAGS:-} "${ARCH_FLAGS[@]}" --show-bin-path --package-path "$ROOT_DIR")"
 
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
@@ -22,6 +39,9 @@ chmod +x "$MACOS_DIR/FrameFit"
 
 cp "$BIN_DIR/framefit" "$DIST_DIR/framefit"
 chmod +x "$DIST_DIR/framefit"
+
+echo "Architectures:"
+lipo -info "$MACOS_DIR/FrameFit" || true
 
 # Generate multi-resolution macOS AppIcon.icns directly
 swift "$ROOT_DIR/scripts/generate-icon.swift" "$RESOURCES_DIR/AppIcon.icns"
@@ -50,7 +70,7 @@ cat > "$CONTENTS_DIR/Info.plist" << EOF
     <key>CFBundleShortVersionString</key>
     <string>$VERSION</string>
     <key>CFBundleVersion</key>
-    <string>2</string>
+    <string>$BUILD_NUMBER</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>
@@ -107,4 +127,4 @@ echo "  ZIP       : $ZIP_PATH"
 echo ""
 echo "Install:"
 echo "  cp -R \"$APP_BUNDLE\" /Applications/"
-echo "  cp \"$DIST_DIR/framefit\" /usr/local/bin/framefit"
+echo "  cp \"$DIST_DIR/framefit\" /opt/homebrew/bin/framefit"
