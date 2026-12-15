@@ -284,22 +284,44 @@ final class AppViewModel {
 
     // MARK: - Keyboard Arrow Navigation
 
+    func resignTextFieldFocus() {
+        NSApp.keyWindow?.makeFirstResponder(nil)
+    }
+
     private func installKeyboardMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self else { return event }
-            // Never intercept arrow keys while user is editing a text field
-            if NSApp.keyWindow?.firstResponder is NSTextView {
+
+            let isEditingText = (NSApp.keyWindow?.firstResponder is NSTextView)
+            // Pressing Escape or Return exits any text field cleanly back to filmstrip navigation
+            if isEditingText {
+                if event.keyCode == 53 || event.keyCode == 36 || event.keyCode == 76 {
+                    self.resignTextFieldFocus()
+                    return nil
+                }
                 return event
             }
-            let modifiers = event.modifierFlags.intersection([.command, .option, .control])
-            guard modifiers.isEmpty else { return event }
+
+            let disallowed = event.modifierFlags.intersection([.command, .option, .control])
+            guard disallowed.isEmpty else { return event }
+            let extendSelection = event.modifierFlags.contains(.shift)
 
             switch event.keyCode {
             case 123: // Left Arrow
-                self.selectPreviousPhoto()
+                self.selectPreviousPhoto(extendSelection: extendSelection, isKeyRepeat: event.isARepeat)
                 return nil
             case 124: // Right Arrow
-                self.selectNextPhoto()
+                self.selectNextPhoto(extendSelection: extendSelection, isKeyRepeat: event.isARepeat)
+                return nil
+            case 115: // Home (Fn + Left Arrow)
+                if let first = self.photos.first {
+                    self.selectPhoto(first.url)
+                }
+                return nil
+            case 119: // End (Fn + Right Arrow)
+                if let last = self.photos.last {
+                    self.selectPhoto(last.url)
+                }
                 return nil
             default:
                 return event
@@ -307,29 +329,39 @@ final class AppViewModel {
         }
     }
 
-    func selectPreviousPhoto() {
+    func selectPreviousPhoto(extendSelection: Bool = false, isKeyRepeat: Bool = false) {
         guard !photos.isEmpty else { return }
         guard let currentID = selectedPhoto?.id,
               let idx = photos.firstIndex(where: { $0.id == currentID }) else {
-            if let first = photos.first { selectPhoto(first.url) }
+            if let first = photos.first { selectPhoto(first.url, immediate: !isKeyRepeat) }
             return
         }
         let prevIdx = max(0, idx - 1)
         if prevIdx != idx {
-            selectPhoto(photos[prevIdx].url)
+            let target = photos[prevIdx].url
+            if extendSelection {
+                selectedForExportIDs.insert(photos[idx].url)
+                selectedForExportIDs.insert(target)
+            }
+            selectPhoto(target, immediate: !isKeyRepeat)
         }
     }
 
-    func selectNextPhoto() {
+    func selectNextPhoto(extendSelection: Bool = false, isKeyRepeat: Bool = false) {
         guard !photos.isEmpty else { return }
         guard let currentID = selectedPhoto?.id,
               let idx = photos.firstIndex(where: { $0.id == currentID }) else {
-            if let first = photos.first { selectPhoto(first.url) }
+            if let first = photos.first { selectPhoto(first.url, immediate: !isKeyRepeat) }
             return
         }
         let nextIdx = min(photos.count - 1, idx + 1)
         if nextIdx != idx {
-            selectPhoto(photos[nextIdx].url)
+            let target = photos[nextIdx].url
+            if extendSelection {
+                selectedForExportIDs.insert(photos[idx].url)
+                selectedForExportIDs.insert(target)
+            }
+            selectPhoto(target, immediate: !isKeyRepeat)
         }
     }
 
@@ -555,6 +587,11 @@ final class AppViewModel {
             } else {
                 schedulePreviewRefresh(immediate: true)
                 loadThumbnails(for: urls)
+                // Release focus from sidebar text fields so Left/Right arrow keys work immediately
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(50))
+                    self?.resignTextFieldFocus()
+                }
             }
         } catch {
             photos = []
@@ -565,10 +602,10 @@ final class AppViewModel {
         }
     }
 
-    func selectPhoto(_ url: URL) {
+    func selectPhoto(_ url: URL, immediate: Bool = true) {
         guard selectedPhotoID != url else { return }
         selectedPhotoID = url
-        schedulePreviewRefresh(immediate: true)
+        schedulePreviewRefresh(immediate: immediate)
     }
 
     /// Mac-native filmstrip click handling:
@@ -576,6 +613,7 @@ final class AppViewModel {
     /// - Shift+Click selects a contiguous range
     /// - Plain click previews the photo while keeping any existing multi-selection intact
     func handleThumbnailClick(_ url: URL) {
+        resignTextFieldFocus()
         let flags = NSEvent.modifierFlags
         if flags.contains(.command) {
             toggleExportSelection(url)
@@ -590,6 +628,7 @@ final class AppViewModel {
     }
 
     func toggleExportSelection(_ url: URL) {
+        resignTextFieldFocus()
         if selectedForExportIDs.contains(url) {
             selectedForExportIDs.remove(url)
         } else {
@@ -715,26 +754,68 @@ final class AppViewModel {
         }
     }
 
-    // MARK: - Batch, Selective & Single-Photo Export
+    // MARK: - Batch, Selective, Single-Photo & AirDrop Export
+
+    var isAirDropAvailable: Bool {
+        NSSharingService(named: .sendViaAirDrop) != nil
+    }
 
     func startExport() {
-        runExport(onlyFiles: nil)
+        runExport(onlyFiles: nil, airDropAfter: false)
     }
 
     func exportSelectedOrCurrent() {
         let chosen = selectedForExportURLs
         if !chosen.isEmpty {
-            runExport(onlyFiles: chosen)
+            runExport(onlyFiles: chosen, airDropAfter: false)
         } else if let current = selectedPhoto?.url {
-            runExport(onlyFiles: [current])
+            runExport(onlyFiles: [current], airDropAfter: false)
         }
     }
 
     func exportSinglePhoto(_ url: URL) {
-        runExport(onlyFiles: [url])
+        runExport(onlyFiles: [url], airDropAfter: false)
     }
 
-    private func runExport(onlyFiles: [URL]?) {
+    func exportAndAirDropSelectedOrCurrent() {
+        let chosen = selectedForExportURLs
+        if !chosen.isEmpty {
+            runExport(onlyFiles: chosen, airDropAfter: true)
+        } else if let current = selectedPhoto?.url {
+            runExport(onlyFiles: [current], airDropAfter: true)
+        }
+    }
+
+    func exportAndAirDropSinglePhoto(_ url: URL) {
+        runExport(onlyFiles: [url], airDropAfter: true)
+    }
+
+    func airDropLastExport() {
+        guard let summary = lastMultiSummary else { return }
+        let urls = summary.allOutputFileURLs
+        airDropFiles(urls)
+    }
+
+    func airDropFiles(_ urls: [URL]) {
+        let existing = urls.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !existing.isEmpty else {
+            errorMessage = "No exported files found to AirDrop."
+            return
+        }
+        guard let service = NSSharingService(named: .sendViaAirDrop) else {
+            errorMessage = "AirDrop is not available on this Mac."
+            return
+        }
+        let items: [Any] = existing.map { $0 as NSURL }
+        guard service.canPerform(withItems: items) else {
+            errorMessage = "AirDrop is currently unavailable. Check that Wi-Fi and Bluetooth are turned on."
+            return
+        }
+        errorMessage = nil
+        service.perform(withItems: items)
+    }
+
+    private func runExport(onlyFiles: [URL]?, airDropAfter: Bool) {
         guard let inputFolder, !photos.isEmpty, !isExporting else { return }
 
         let targets = allTargetSpecs
@@ -770,6 +851,12 @@ final class AppViewModel {
                 }
                 viewModel.isExporting = false
                 viewModel.lastMultiSummary = summary
+                if airDropAfter {
+                    let filesToSend = summary.allOutputFileURLs
+                    if !filesToSend.isEmpty {
+                        viewModel.airDropFiles(filesToSend)
+                    }
+                }
             } catch is CancellationError {
                 viewModel.isExporting = false
             } catch {
