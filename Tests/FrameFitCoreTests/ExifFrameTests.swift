@@ -526,4 +526,32 @@ struct ExifFrameTests {
         #expect(secondRun.exportedFileURLs.isEmpty)
         #expect(secondRun.allOutputFileURLs.map(\.lastPathComponent) == ["hero_01.jpg", "hero_02.jpg"])
     }
+
+    @Test("BrandWordmarkStyle maps major camera brands to signature typography")
+    func brandWordmarkStylingMappings() {
+        let sony = ExifFrameRenderer.BrandWordmarkStyle.resolve(for: "SONY")
+        #expect(sony.displayText == "SONY")
+        #expect(sony.fontName == "Georgia-Bold")
+
+        let canon = ExifFrameRenderer.BrandWordmarkStyle.resolve(for: "CANON")
+        #expect(canon.displayText == "Canon")
+        #expect(canon.fontName == "Didot-Bold")
+
+        let nikon = ExifFrameRenderer.BrandWordmarkStyle.resolve(for: "NIKON")
+        #expect(nikon.displayText == "Nikon")
+        #expect(nikon.fontName == "AvenirNext-HeavyItalic")
+
+        let fuji = ExifFrameRenderer.BrandWordmarkStyle.resolve(for: "FUJIFILM")
+        #expect(fuji.displayText == "FUJIFILM")
+        #expect(fuji.fontName == "AvenirNext-Heavy")
+
+        let leica = ExifFrameRenderer.BrandWordmarkStyle.resolve(for: "LEICA")
+        #expect(leica.displayText == "Leica")
+        #expect(leica.fontName == "Baskerville-BoldItalic")
+
+        let hasselblad = ExifFrameRenderer.BrandWordmarkStyle.resolve(for: "HASSELBLAD")
+        #expect(hasselblad.displayText == "HASSELBLAD")
+        #expect(hasselblad.fontName == "Futura-Medium")
+        #expect(hasselblad.kernFactor > 0.12)
+    }
 }

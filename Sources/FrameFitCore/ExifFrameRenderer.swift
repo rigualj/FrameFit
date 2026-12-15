@@ -529,6 +529,54 @@ enum ExifFrameRenderer {
         ctx.restoreGState()
     }
 
+    /// Typographic homage styling per camera manufacturer using native macOS system fonts.
+    struct BrandWordmarkStyle: Sendable, Equatable {
+        let displayText: String
+        let fontName: String
+        let sizeScale: CGFloat
+        let kernFactor: CGFloat
+
+        static func resolve(for brand: String) -> BrandWordmarkStyle {
+            let key = brand.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            switch key {
+            case "SONY":
+                return BrandWordmarkStyle(displayText: "SONY", fontName: "Georgia-Bold", sizeScale: 1.04, kernFactor: 0.10)
+            case "CANON":
+                return BrandWordmarkStyle(displayText: "Canon", fontName: "Didot-Bold", sizeScale: 1.15, kernFactor: 0.03)
+            case "NIKON":
+                return BrandWordmarkStyle(displayText: "Nikon", fontName: "AvenirNext-HeavyItalic", sizeScale: 1.08, kernFactor: 0.02)
+            case "FUJIFILM":
+                return BrandWordmarkStyle(displayText: "FUJIFILM", fontName: "AvenirNext-Heavy", sizeScale: 0.98, kernFactor: 0.04)
+            case "LEICA":
+                return BrandWordmarkStyle(displayText: "Leica", fontName: "Baskerville-BoldItalic", sizeScale: 1.18, kernFactor: 0.03)
+            case "HASSELBLAD":
+                return BrandWordmarkStyle(displayText: "HASSELBLAD", fontName: "Futura-Medium", sizeScale: 0.94, kernFactor: 0.16)
+            case "OM SYSTEM":
+                return BrandWordmarkStyle(displayText: "OM SYSTEM", fontName: "AvenirNext-Bold", sizeScale: 0.98, kernFactor: 0.08)
+            case "OLYMPUS":
+                return BrandWordmarkStyle(displayText: "OLYMPUS", fontName: "AvenirNext-Bold", sizeScale: 0.98, kernFactor: 0.08)
+            case "LUMIX":
+                return BrandWordmarkStyle(displayText: "LUMIX", fontName: "AvenirNext-Heavy", sizeScale: 1.00, kernFactor: 0.07)
+            case "RICOH":
+                return BrandWordmarkStyle(displayText: "RICOH", fontName: "HelveticaNeue-Bold", sizeScale: 1.00, kernFactor: 0.09)
+            case "PENTAX":
+                return BrandWordmarkStyle(displayText: "PENTAX", fontName: "HelveticaNeue-Bold", sizeScale: 1.00, kernFactor: 0.09)
+            case "SIGMA":
+                return BrandWordmarkStyle(displayText: "SIGMA", fontName: "Futura-Medium", sizeScale: 1.02, kernFactor: 0.14)
+            case "APPLE":
+                return BrandWordmarkStyle(displayText: "Apple", fontName: "HelveticaNeue-Medium", sizeScale: 1.04, kernFactor: 0.01)
+            case "DJI":
+                return BrandWordmarkStyle(displayText: "DJI", fontName: "AvenirNext-HeavyItalic", sizeScale: 1.08, kernFactor: 0.06)
+            case "PHASE ONE":
+                return BrandWordmarkStyle(displayText: "PHASE ONE", fontName: "Futura-Medium", sizeScale: 0.94, kernFactor: 0.15)
+            case "MAMIYA":
+                return BrandWordmarkStyle(displayText: "MAMIYA", fontName: "Georgia-Bold", sizeScale: 1.00, kernFactor: 0.10)
+            default:
+                return BrandWordmarkStyle(displayText: brand, fontName: "Georgia-Bold", sizeScale: 1.02, kernFactor: 0.08)
+            }
+        }
+    }
+
     private static func buildCameraLine(
         brand: String?,
         model: String?,
@@ -538,15 +586,16 @@ enum ExifFrameRenderer {
     ) -> NSAttributedString {
         let result = NSMutableAttributedString()
 
-        let brandFont = makeFont(name: "Georgia-Bold", size: fontSize * 1.03)
         let modelFont = makeFont(name: "HelveticaNeue-Bold", size: fontSize)
         let dividerFont = makeFont(name: "HelveticaNeue-Light", size: fontSize * 0.92)
 
         if let brand, !brand.isEmpty {
-            result.append(NSAttributedString(string: brand, attributes: [
+            let wordmark = BrandWordmarkStyle.resolve(for: brand)
+            let brandFont = makeFont(name: wordmark.fontName, size: fontSize * wordmark.sizeScale)
+            result.append(NSAttributedString(string: wordmark.displayText, attributes: [
                 NSAttributedString.Key(kCTFontAttributeName as String): brandFont,
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): primaryColor,
-                NSAttributedString.Key(kCTKernAttributeName as String): NSNumber(value: Double(fontSize * 0.09))
+                NSAttributedString.Key(kCTKernAttributeName as String): NSNumber(value: Double(fontSize * wordmark.kernFactor))
             ]))
         }
 
