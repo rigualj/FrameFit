@@ -58,6 +58,33 @@ struct FrameFitApp: App {
                 .keyboardShortcut("r", modifiers: [.command, .shift])
                 .disabled(viewModel.outputFolderURL == nil)
             }
+
+            CommandMenu("Navigate") {
+                Button("Previous Photo") {
+                    viewModel.selectPreviousPhoto()
+                }
+                .keyboardShortcut("[", modifiers: .command)
+                .disabled(viewModel.photos.isEmpty)
+
+                Button("Next Photo") {
+                    viewModel.selectNextPhoto()
+                }
+                .keyboardShortcut("]", modifiers: .command)
+                .disabled(viewModel.photos.isEmpty)
+
+                Divider()
+
+                Button("Select All Photos") {
+                    viewModel.selectAllForExport()
+                }
+                .keyboardShortcut("a", modifiers: [.command, .shift])
+                .disabled(viewModel.photos.isEmpty)
+
+                Button("Clear Selection") {
+                    viewModel.clearExportSelection()
+                }
+                .disabled(viewModel.selectedExportCount == 0)
+            }
         }
     }
 }

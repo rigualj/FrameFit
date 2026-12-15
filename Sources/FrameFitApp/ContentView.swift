@@ -924,6 +924,10 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                viewModel.resignTextFieldFocus()
+            }
         }
     }
 
