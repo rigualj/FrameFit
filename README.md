@@ -2,6 +2,8 @@
 
 **FrameFit** is a native macOS app and CLI built for photographers who want crisp, color-accurate batch resizing, gallery/EXIF framing, seamless carousel splits, and one-click AirDrop to iPhone—without sacrificing image quality.
 
+![FrameFit macOS app preview showing a 3-slide seamless carousel split with Blurred EXIF Frame](docs/screenshot.jpg)
+
 ---
 
 ## Download & Install (macOS 14+ · Universal Apple Silicon & Intel)
