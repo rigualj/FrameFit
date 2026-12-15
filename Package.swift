@@ -31,6 +31,8 @@ let package = Package(
             dependencies: ["FrameFitCore"],
             linkerSettings: [
                 .linkedFramework("AppKit"),
+                .linkedFramework("Photos"),
+                .linkedFramework("PhotosUI"),
                 .linkedFramework("SwiftUI")
             ]
         ),

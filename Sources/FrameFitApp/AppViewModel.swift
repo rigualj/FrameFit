@@ -4,6 +4,7 @@ import Foundation
 import FrameFitCore
 import ImageIO
 import Observation
+import PhotosUI
 import SwiftUI
 
 struct PhotoItem: Identifiable, Hashable {
@@ -39,6 +40,7 @@ private struct PersistedPreferences: Codable {
     var allowUpscaling: Bool
     var skipExisting: Bool
     var includeAllImageFormats: Bool
+    var photosAlbumName: String?
 }
 
 @MainActor
@@ -50,11 +52,24 @@ final class AppViewModel {
 
     // Source & Selection
     var inputFolder: URL?
+    var isPhotosLibrarySource: Bool = false
+    var photosAlbumName: String = PhotosLibraryService.defaultAlbumName {
+        didSet { savePreferences() }
+    }
+    var isPhotosPickerPresented: Bool = false
+    var photosPickerAppendMode: Bool = false
+    var pickedPhotosItems: [PhotosPickerItem] = []
+    var isLoadingFromPhotos: Bool = false
+    var photosImportCompleted: Int = 0
+    var photosImportTotal: Int = 0
+
     var photos: [PhotoItem] = []
     var selectedPhotoID: URL?
     var selectedForExportIDs: Set<URL> = []
     private var lastSelectionAnchorID: URL?
     var thumbnails: [URL: NSImage] = [:]
+    @ObservationIgnored private var photosSessionDirectory: URL?
+    @ObservationIgnored private var temporaryExportDirectories: [URL] = []
 
     // Preset & Config Controls
     var selectedPreset: PlatformPreset = .instagramSmart {
@@ -195,12 +210,17 @@ final class AppViewModel {
     var currentExportTargetName: String = ""
     var currentExportFile: String = ""
     var lastMultiSummary: MultiBatchSummary?
+    var lastPhotosSaveResult: PhotosSaveResult?
+    var lastPhotosExportDuration: Double = 0
+    var lastPhotosExportFileURLs: [URL] = []
+    var photosPermissionDenied: Bool = false
     var errorMessage: String?
 
     private let batchProcessor = BatchProcessor()
     private var previewTask: Task<Void, Never>?
     private var thumbnailTask: Task<Void, Never>?
     private var exportTask: Task<Void, Never>?
+    private var photosImportTask: Task<Void, Never>?
 
     init() {
         restorePreferences()
@@ -246,6 +266,9 @@ final class AppViewModel {
         allowUpscaling = prefs.allowUpscaling
         skipExisting = prefs.skipExisting
         includeAllImageFormats = prefs.includeAllImageFormats
+        if let savedAlbum = prefs.photosAlbumName {
+            photosAlbumName = savedAlbum
+        }
     }
 
     private func savePreferences() {
@@ -275,7 +298,8 @@ final class AppViewModel {
             convertToSRGB: convertToSRGB,
             allowUpscaling: allowUpscaling,
             skipExisting: skipExisting,
-            includeAllImageFormats: includeAllImageFormats
+            includeAllImageFormats: includeAllImageFormats,
+            photosAlbumName: photosAlbumName
         )
         if let data = try? JSONEncoder().encode(prefs) {
             UserDefaults.standard.set(data, forKey: Self.prefsKey)
@@ -564,8 +588,15 @@ final class AppViewModel {
     }
 
     func loadFolder(_ folderURL: URL) {
+        photosImportTask?.cancel()
+        isLoadingFromPhotos = false
+        cleanupPhotosSessionDirectory()
+        isPhotosLibrarySource = false
         errorMessage = nil
+        photosPermissionDenied = false
         lastMultiSummary = nil
+        lastPhotosSaveResult = nil
+        lastPhotosExportFileURLs = []
         inputFolder = folderURL
         selectedForExportIDs.removeAll()
         perPhotoCropPan.removeAll()
@@ -671,6 +702,128 @@ final class AppViewModel {
         subfolderName = selectedPreset.defaultSubfolder
     }
 
+    func resetPhotosAlbumToDefault() {
+        photosAlbumName = PhotosLibraryService.defaultAlbumName
+    }
+
+    // MARK: - Apple Photos Import
+
+    func openPhotosPicker(append: Bool = false) {
+        photosPickerAppendMode = append
+        isPhotosPickerPresented = true
+    }
+
+    func handlePickedPhotos(_ items: [PhotosPickerItem]) {
+        guard !items.isEmpty else { return }
+        pickedPhotosItems = []
+
+        let appendMode = photosPickerAppendMode && isPhotosLibrarySource && photosSessionDirectory != nil
+        photosImportTask?.cancel()
+
+        errorMessage = nil
+        photosPermissionDenied = false
+        lastMultiSummary = nil
+        lastPhotosSaveResult = nil
+        lastPhotosExportFileURLs = []
+
+        let sessionDir: URL
+        if appendMode, let existingDir = photosSessionDirectory {
+            sessionDir = existingDir
+        } else {
+            cleanupPhotosSessionDirectory()
+            do {
+                sessionDir = try PhotosLibraryService.createSessionDirectory()
+            } catch {
+                errorMessage = "Could not create temporary staging directory: \(error.localizedDescription)"
+                return
+            }
+            photosSessionDirectory = sessionDir
+            inputFolder = nil
+            isPhotosLibrarySource = true
+            photos = []
+            selectedPhotoID = nil
+            selectedForExportIDs.removeAll()
+            perPhotoCropPan.removeAll()
+            lastSelectionAnchorID = nil
+            thumbnails.removeAll()
+            previewImage = nil
+            previewLayout = nil
+            previewSourceMeta = nil
+        }
+
+        isLoadingFromPhotos = true
+        photosImportCompleted = 0
+        photosImportTotal = items.count
+
+        let initialUsedNames = Set(photos.map { $0.name.lowercased() })
+        let startSequence = photos.count + 1
+
+        photosImportTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            var usedNames = initialUsedNames
+            var newlyStaged: [PhotoItem] = []
+            var failedCount = 0
+
+            for (idx, item) in items.enumerated() {
+                if Task.isCancelled { break }
+                do {
+                    if let stagedURL = try await PhotosLibraryService.stagePickedItem(
+                        item,
+                        into: sessionDir,
+                        sequenceNumber: startSequence + idx,
+                        usedNames: &usedNames
+                    ) {
+                        newlyStaged.append(PhotoItem(url: stagedURL, name: stagedURL.lastPathComponent))
+                    } else {
+                        failedCount += 1
+                    }
+                } catch {
+                    failedCount += 1
+                }
+                self.photosImportCompleted = idx + 1
+            }
+
+            guard !Task.isCancelled else { return }
+            self.isLoadingFromPhotos = false
+
+            if !newlyStaged.isEmpty {
+                self.photos.append(contentsOf: newlyStaged)
+                if !appendMode || self.selectedPhotoID == nil {
+                    self.selectedPhotoID = newlyStaged.first?.id
+                } else if let firstNew = newlyStaged.first {
+                    self.selectedPhotoID = firstNew.id
+                }
+                self.schedulePreviewRefresh(immediate: true)
+                self.loadThumbnails(for: self.photos.map(\.url))
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(50))
+                    self?.resignTextFieldFocus()
+                }
+            }
+
+            if newlyStaged.isEmpty {
+                self.errorMessage = "Could not load the selected photo(s) from Apple Photos."
+            } else if failedCount > 0 {
+                self.errorMessage = "Imported \(newlyStaged.count) photo(s) from Apple Photos (\(failedCount) could not be loaded)."
+            }
+        }
+    }
+
+    private func cleanupPhotosSessionDirectory() {
+        if let dir = photosSessionDirectory {
+            try? FileManager.default.removeItem(at: dir)
+            photosSessionDirectory = nil
+        }
+    }
+
+    func cleanupTemporaryDirectories() {
+        cleanupPhotosSessionDirectory()
+        for dir in temporaryExportDirectories {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        temporaryExportDirectories.removeAll()
+    }
+
     // MARK: - Live Preview
 
     func schedulePreviewRefresh(immediate: Bool = false, interactiveDrag: Bool = false) {
@@ -754,46 +907,143 @@ final class AppViewModel {
         }
     }
 
-    // MARK: - Batch, Selective, Single-Photo & AirDrop Export
+    // MARK: - Batch, Selective, Single-Photo, Apple Photos & AirDrop Export
 
     var isAirDropAvailable: Bool {
         NSSharingService(named: .sendViaAirDrop) != nil
     }
 
+    var effectivePhotosAlbumName: String {
+        PhotosLibraryService.sanitizedAlbumName(photosAlbumName)
+    }
+
     func startExport() {
-        runExport(onlyFiles: nil, airDropAfter: false)
+        if isPhotosLibrarySource {
+            runExportToApplePhotos(onlyFiles: nil)
+        } else {
+            runFolderExport(destinationRoot: nil, onlyFiles: nil, airDropAfter: false)
+        }
     }
 
     func exportSelectedOrCurrent() {
-        let chosen = selectedForExportURLs
-        if !chosen.isEmpty {
-            runExport(onlyFiles: chosen, airDropAfter: false)
-        } else if let current = selectedPhoto?.url {
-            runExport(onlyFiles: [current], airDropAfter: false)
+        let targetFiles = resolvedSelectedOrCurrentFiles()
+        guard !targetFiles.isEmpty else { return }
+        if isPhotosLibrarySource {
+            runExportToApplePhotos(onlyFiles: targetFiles)
+        } else {
+            runFolderExport(destinationRoot: nil, onlyFiles: targetFiles, airDropAfter: false)
         }
     }
 
     func exportSinglePhoto(_ url: URL) {
-        runExport(onlyFiles: [url], airDropAfter: false)
+        if isPhotosLibrarySource {
+            runExportToApplePhotos(onlyFiles: [url])
+        } else {
+            runFolderExport(destinationRoot: nil, onlyFiles: [url], airDropAfter: false)
+        }
+    }
+
+    func exportToApplePhotosAll() {
+        runExportToApplePhotos(onlyFiles: nil)
+    }
+
+    func exportToApplePhotosSelectedOrCurrent() {
+        let targetFiles = resolvedSelectedOrCurrentFiles()
+        guard !targetFiles.isEmpty else { return }
+        runExportToApplePhotos(onlyFiles: targetFiles)
+    }
+
+    func exportToApplePhotosSinglePhoto(_ url: URL) {
+        runExportToApplePhotos(onlyFiles: [url])
+    }
+
+    func exportToChosenFolder(onlyFiles: [URL]? = nil) {
+        guard !photos.isEmpty, !isExporting else { return }
+        let panel = NSOpenPanel()
+        panel.title = "Choose Export Folder"
+        panel.message = "FrameFit will create ./\(subfolderName.isEmpty ? selectedPreset.defaultSubfolder : subfolderName)/ inside this folder."
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+
+        if panel.runModal() == .OK, let destRoot = panel.url {
+            let files = onlyFiles ?? photos.map(\.url)
+            runFolderExport(destinationRoot: destRoot, onlyFiles: files, airDropAfter: false)
+        }
+    }
+
+    func exportSelectedOrCurrentToChosenFolder() {
+        let targetFiles = resolvedSelectedOrCurrentFiles()
+        guard !targetFiles.isEmpty else { return }
+        exportToChosenFolder(onlyFiles: targetFiles)
     }
 
     func exportAndAirDropSelectedOrCurrent() {
-        let chosen = selectedForExportURLs
-        if !chosen.isEmpty {
-            runExport(onlyFiles: chosen, airDropAfter: true)
-        } else if let current = selectedPhoto?.url {
-            runExport(onlyFiles: [current], airDropAfter: true)
+        let targetFiles = resolvedSelectedOrCurrentFiles()
+        guard !targetFiles.isEmpty else { return }
+        if isPhotosLibrarySource {
+            runTemporaryAirDropExport(onlyFiles: targetFiles)
+        } else {
+            runFolderExport(destinationRoot: nil, onlyFiles: targetFiles, airDropAfter: true)
         }
     }
 
     func exportAndAirDropSinglePhoto(_ url: URL) {
-        runExport(onlyFiles: [url], airDropAfter: true)
+        if isPhotosLibrarySource {
+            runTemporaryAirDropExport(onlyFiles: [url])
+        } else {
+            runFolderExport(destinationRoot: nil, onlyFiles: [url], airDropAfter: true)
+        }
+    }
+
+    func saveLastFolderExportToApplePhotos() {
+        guard let urls = lastMultiSummary?.allOutputFileURLs, !urls.isEmpty, !isExporting else { return }
+        let albumName = effectivePhotosAlbumName
+        errorMessage = nil
+        photosPermissionDenied = false
+        isExporting = true
+        exportCompleted = 0
+        exportTotal = urls.count
+        currentExportTargetName = "Apple Photos"
+        currentExportFile = "Saving to \"\(albumName)\"…"
+        let startTime = CFAbsoluteTimeGetCurrent()
+
+        exportTask = Task { @MainActor [weak self] in
+            guard let viewModel = self else { return }
+            do {
+                let saveResult = try await PhotosLibraryService.saveImages(urls, toAlbum: albumName)
+                viewModel.isExporting = false
+                viewModel.lastPhotosSaveResult = saveResult
+                viewModel.lastPhotosExportDuration = CFAbsoluteTimeGetCurrent() - startTime
+                viewModel.lastPhotosExportFileURLs = urls
+            } catch let photosError as PhotosLibraryError {
+                viewModel.isExporting = false
+                if case .permissionDenied = photosError {
+                    viewModel.photosPermissionDenied = true
+                }
+                viewModel.errorMessage = photosError.localizedDescription
+            } catch {
+                viewModel.isExporting = false
+                viewModel.errorMessage = error.localizedDescription
+            }
+        }
     }
 
     func airDropLastExport() {
-        guard let summary = lastMultiSummary else { return }
-        let urls = summary.allOutputFileURLs
-        airDropFiles(urls)
+        if let summary = lastMultiSummary, !summary.allOutputFileURLs.isEmpty {
+            airDropFiles(summary.allOutputFileURLs)
+        } else if !lastPhotosExportFileURLs.isEmpty {
+            airDropFiles(lastPhotosExportFileURLs)
+        }
+    }
+
+    func openPhotosApp() {
+        PhotosLibraryService.openPhotosApp()
+    }
+
+    func openPhotosPrivacySettings() {
+        PhotosLibraryService.openPhotosPrivacySettings()
     }
 
     func airDropFiles(_ urls: [URL]) {
@@ -815,15 +1065,37 @@ final class AppViewModel {
         service.perform(withItems: items)
     }
 
-    private func runExport(onlyFiles: [URL]?, airDropAfter: Bool) {
-        guard let inputFolder, !photos.isEmpty, !isExporting else { return }
+    private func resolvedSelectedOrCurrentFiles() -> [URL] {
+        let chosen = selectedForExportURLs
+        if !chosen.isEmpty {
+            return chosen
+        }
+        if let current = selectedPhoto?.url {
+            return [current]
+        }
+        return []
+    }
+
+    private func makeTemporaryExportRoot() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FrameFit-Export-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        temporaryExportDirectories.append(dir)
+        return dir
+    }
+
+    private func runFolderExport(destinationRoot: URL?, onlyFiles: [URL]?, airDropAfter: Bool) {
+        guard let targetRoot = destinationRoot ?? inputFolder, !photos.isEmpty, !isExporting else { return }
 
         let targets = allTargetSpecs
         let fileCount = onlyFiles?.count ?? photos.count
         guard fileCount > 0 else { return }
 
         errorMessage = nil
+        photosPermissionDenied = false
         lastMultiSummary = nil
+        lastPhotosSaveResult = nil
+        lastPhotosExportFileURLs = []
         isExporting = true
         exportCompleted = 0
         exportTotal = fileCount * targets.count
@@ -837,7 +1109,7 @@ final class AppViewModel {
             guard let viewModel = self else { return }
             do {
                 let summary = try await processor.processFolderMultiTarget(
-                    at: inputFolder,
+                    at: targetRoot,
                     targets: targets,
                     onlyFiles: onlyFiles,
                     perFileCropPan: cropOverrides
@@ -856,6 +1128,142 @@ final class AppViewModel {
                     if !filesToSend.isEmpty {
                         viewModel.airDropFiles(filesToSend)
                     }
+                }
+            } catch is CancellationError {
+                viewModel.isExporting = false
+            } catch {
+                viewModel.isExporting = false
+                viewModel.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func runExportToApplePhotos(onlyFiles: [URL]?) {
+        guard !photos.isEmpty, !isExporting else { return }
+
+        let filesToExport = onlyFiles ?? photos.map(\.url)
+        guard !filesToExport.isEmpty else { return }
+
+        let targets = allTargetSpecs
+        let albumName = effectivePhotosAlbumName
+
+        let tempRoot: URL
+        do {
+            tempRoot = try makeTemporaryExportRoot()
+        } catch {
+            errorMessage = "Could not create temporary export folder: \(error.localizedDescription)"
+            return
+        }
+
+        errorMessage = nil
+        photosPermissionDenied = false
+        lastMultiSummary = nil
+        lastPhotosSaveResult = nil
+        lastPhotosExportFileURLs = []
+        isExporting = true
+        exportCompleted = 0
+        exportTotal = filesToExport.count * targets.count
+        currentExportTargetName = targets.first?.preset.name ?? ""
+        currentExportFile = ""
+
+        let processor = batchProcessor
+        let cropOverrides = perPhotoCropPan
+        let startTime = CFAbsoluteTimeGetCurrent()
+
+        exportTask = Task { @MainActor [weak self] in
+            guard let viewModel = self else { return }
+            do {
+                let summary = try await processor.processFolderMultiTarget(
+                    at: tempRoot,
+                    targets: targets,
+                    onlyFiles: filesToExport,
+                    perFileCropPan: cropOverrides
+                ) { [weak viewModel] progress in
+                    Task { @MainActor in
+                        viewModel?.exportCompleted = progress.completed
+                        viewModel?.exportTotal = progress.total
+                        viewModel?.currentExportTargetName = progress.currentTargetName
+                        viewModel?.currentExportFile = progress.currentFileName
+                    }
+                }
+
+                let outputURLs = summary.allOutputFileURLs
+                guard !outputURLs.isEmpty else {
+                    viewModel.isExporting = false
+                    viewModel.errorMessage = "No image files were produced for Apple Photos."
+                    return
+                }
+
+                viewModel.currentExportTargetName = "Apple Photos"
+                viewModel.currentExportFile = "Saving \(outputURLs.count) file\(outputURLs.count == 1 ? "" : "s") to \"\(albumName)\"…"
+
+                let saveResult = try await PhotosLibraryService.saveImages(outputURLs, toAlbum: albumName)
+                viewModel.isExporting = false
+                viewModel.lastPhotosSaveResult = saveResult
+                viewModel.lastPhotosExportDuration = CFAbsoluteTimeGetCurrent() - startTime
+                viewModel.lastPhotosExportFileURLs = outputURLs
+            } catch is CancellationError {
+                viewModel.isExporting = false
+            } catch let photosError as PhotosLibraryError {
+                viewModel.isExporting = false
+                if case .permissionDenied = photosError {
+                    viewModel.photosPermissionDenied = true
+                }
+                viewModel.errorMessage = photosError.localizedDescription
+            } catch {
+                viewModel.isExporting = false
+                viewModel.errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private func runTemporaryAirDropExport(onlyFiles: [URL]) {
+        guard !photos.isEmpty, !onlyFiles.isEmpty, !isExporting else { return }
+
+        let targets = allTargetSpecs
+        let tempRoot: URL
+        do {
+            tempRoot = try makeTemporaryExportRoot()
+        } catch {
+            errorMessage = "Could not create temporary AirDrop folder: \(error.localizedDescription)"
+            return
+        }
+
+        errorMessage = nil
+        photosPermissionDenied = false
+        lastMultiSummary = nil
+        lastPhotosSaveResult = nil
+        lastPhotosExportFileURLs = []
+        isExporting = true
+        exportCompleted = 0
+        exportTotal = onlyFiles.count * targets.count
+        currentExportTargetName = targets.first?.preset.name ?? ""
+        currentExportFile = ""
+
+        let processor = batchProcessor
+        let cropOverrides = perPhotoCropPan
+
+        exportTask = Task { @MainActor [weak self] in
+            guard let viewModel = self else { return }
+            do {
+                let summary = try await processor.processFolderMultiTarget(
+                    at: tempRoot,
+                    targets: targets,
+                    onlyFiles: onlyFiles,
+                    perFileCropPan: cropOverrides
+                ) { [weak viewModel] progress in
+                    Task { @MainActor in
+                        viewModel?.exportCompleted = progress.completed
+                        viewModel?.exportTotal = progress.total
+                        viewModel?.currentExportTargetName = progress.currentTargetName
+                        viewModel?.currentExportFile = progress.currentFileName
+                    }
+                }
+                viewModel.isExporting = false
+                let filesToSend = summary.allOutputFileURLs
+                viewModel.lastPhotosExportFileURLs = filesToSend
+                if !filesToSend.isEmpty {
+                    viewModel.airDropFiles(filesToSend)
                 }
             } catch is CancellationError {
                 viewModel.isExporting = false

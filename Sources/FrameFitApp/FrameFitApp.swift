@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    var onTerminate: (@MainActor () -> Void)?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
@@ -10,12 +12,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        MainActor.assumeIsolated {
+            onTerminate?()
+        }
+    }
 }
 
 @main
 struct FrameFitApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     private let viewModel = AppViewModel()
+
+    init() {
+        let vm = viewModel
+        appDelegate.onTerminate = {
+            vm.cleanupTemporaryDirectories()
+        }
+    }
 
     var body: some Scene {
         WindowGroup("FrameFit") {
@@ -30,19 +45,42 @@ struct FrameFitApp: App {
                 }
                 .keyboardShortcut("o", modifiers: .command)
 
+                Button("Open from Apple Photos…") {
+                    viewModel.openPhotosPicker(append: false)
+                }
+                .keyboardShortcut("o", modifiers: [.command, .shift])
+
                 Divider()
 
-                Button("Export All Photos") {
+                Button(viewModel.isPhotosLibrarySource ? "Save All to Apple Photos" : "Export All Photos") {
                     viewModel.startExport()
                 }
                 .keyboardShortcut("e", modifiers: .command)
                 .disabled(viewModel.photos.isEmpty || viewModel.isExporting)
 
-                Button(viewModel.selectedExportCount > 0 ? "Export Selected Photos" : "Export Current Photo") {
+                Button(
+                    viewModel.isPhotosLibrarySource
+                        ? (viewModel.selectedExportCount > 0 ? "Save Selected to Apple Photos" : "Save Current to Apple Photos")
+                        : (viewModel.selectedExportCount > 0 ? "Export Selected Photos" : "Export Current Photo")
+                ) {
                     viewModel.exportSelectedOrCurrent()
                 }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(viewModel.photos.isEmpty || viewModel.isExporting)
+
+                if viewModel.isPhotosLibrarySource {
+                    Button("Export to Folder…") {
+                        viewModel.exportToChosenFolder()
+                    }
+                    .keyboardShortcut("e", modifiers: [.command, .control])
+                    .disabled(viewModel.photos.isEmpty || viewModel.isExporting)
+                } else {
+                    Button(viewModel.selectedExportCount > 0 ? "Save Selected to Apple Photos" : "Save Current to Apple Photos") {
+                        viewModel.exportToApplePhotosSelectedOrCurrent()
+                    }
+                    .keyboardShortcut("e", modifiers: [.command, .control])
+                    .disabled(viewModel.photos.isEmpty || viewModel.isExporting)
+                }
 
                 if viewModel.isAirDropAvailable {
                     Button(viewModel.selectedExportCount > 0 ? "Export & AirDrop Selected…" : "Export & AirDrop Current…") {
@@ -56,7 +94,7 @@ struct FrameFitApp: App {
                     viewModel.revealOutputInFinder()
                 }
                 .keyboardShortcut("r", modifiers: [.command, .shift])
-                .disabled(viewModel.outputFolderURL == nil)
+                .disabled(viewModel.outputFolderURL == nil && viewModel.lastMultiSummary == nil)
             }
 
             CommandMenu("Navigate") {

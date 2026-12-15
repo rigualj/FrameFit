@@ -1,4 +1,5 @@
 import FrameFitCore
+import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -33,6 +34,17 @@ struct ContentView: View {
                     .allowsHitTesting(false)
             }
         }
+        .photosPicker(
+            isPresented: $viewModel.isPhotosPickerPresented,
+            selection: $viewModel.pickedPhotosItems,
+            matching: .images,
+            preferredItemEncoding: .current
+        )
+        .onChange(of: viewModel.pickedPhotosItems) { _, newItems in
+            if !newItems.isEmpty {
+                viewModel.handlePickedPhotos(newItems)
+            }
+        }
     }
 
     // MARK: - Sidebar Controls
@@ -61,10 +73,61 @@ struct ContentView: View {
 
     private var sourceFolderSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Label("Source Folder", systemImage: "folder")
-                .font(.headline)
+            Label(
+                "Photo Source",
+                systemImage: viewModel.isPhotosLibrarySource ? "photo.on.rectangle.angled" : "folder"
+            )
+            .font(.headline)
 
-            if let folder = viewModel.inputFolder {
+            if viewModel.isLoadingFromPhotos {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Importing from Apple Photos (\(viewModel.photosImportCompleted)/\(max(1, viewModel.photosImportTotal)))…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
+            } else if viewModel.isPhotosLibrarySource {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Label("Apple Photos", systemImage: "photo.on.rectangle.angled")
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer()
+                        Text("\(viewModel.photos.count) photo\(viewModel.photos.count == 1 ? "" : "s")")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Text("Album → \"\(viewModel.effectivePhotosAlbumName)\"")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .padding(10)
+                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+
+                HStack(spacing: 6) {
+                    Button("Add More…") {
+                        viewModel.openPhotosPicker(append: true)
+                    }
+                    .controlSize(.small)
+
+                    Button("Replace…") {
+                        viewModel.openPhotosPicker(append: false)
+                    }
+                    .controlSize(.small)
+
+                    Button("Folder…") {
+                        viewModel.openFolderPicker()
+                    }
+                    .controlSize(.small)
+                }
+            } else if let folder = viewModel.inputFolder {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack {
                         Text(folder.lastPathComponent)
@@ -72,7 +135,7 @@ struct ContentView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer()
-                        Text("\(viewModel.photos.count) photos")
+                        Text("\(viewModel.photos.count) photo\(viewModel.photos.count == 1 ? "" : "s")")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -86,8 +149,8 @@ struct ContentView: View {
                 .padding(10)
                 .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
 
-                HStack(spacing: 8) {
-                    Button("Change Folder…") {
+                HStack(spacing: 6) {
+                    Button("Folder…") {
                         viewModel.openFolderPicker()
                     }
                     .controlSize(.small)
@@ -96,18 +159,36 @@ struct ContentView: View {
                         viewModel.loadFolder(folder)
                     }
                     .controlSize(.small)
+
+                    Button("From Photos…") {
+                        viewModel.openPhotosPicker(append: false)
+                    }
+                    .controlSize(.small)
                 }
             } else {
-                Button {
-                    viewModel.openFolderPicker()
-                } label: {
-                    HStack {
-                        Image(systemName: "folder.badge.plus")
-                        Text("Choose Photo Folder…")
+                VStack(spacing: 6) {
+                    Button {
+                        viewModel.openFolderPicker()
+                    } label: {
+                        HStack {
+                            Image(systemName: "folder.badge.plus")
+                            Text("Choose Photo Folder…")
+                        }
+                        .frame(maxWidth: .infinity)
                     }
-                    .frame(maxWidth: .infinity)
+                    .controlSize(.large)
+
+                    Button {
+                        viewModel.openPhotosPicker(append: false)
+                    } label: {
+                        HStack {
+                            Image(systemName: "photo.on.rectangle.angled")
+                            Text("Open from Apple Photos…")
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.regular)
                 }
-                .controlSize(.large)
             }
         }
     }
@@ -140,21 +221,41 @@ struct ContentView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 6))
 
-            HStack {
-                Text("Subfolder")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                TextField("instagram", text: $viewModel.subfolderName)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.subheadline.monospaced())
-                if viewModel.subfolderName != viewModel.selectedPreset.defaultSubfolder {
-                    Button {
-                        viewModel.resetSubfolderToPresetDefault()
-                    } label: {
-                        Image(systemName: "arrow.uturn.backward")
+            if viewModel.isPhotosLibrarySource {
+                HStack {
+                    Text("Photos Album")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    TextField("FrameFit", text: $viewModel.photosAlbumName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.subheadline)
+                    if viewModel.photosAlbumName != PhotosLibraryService.defaultAlbumName {
+                        Button {
+                            viewModel.resetPhotosAlbumToDefault()
+                        } label: {
+                            Image(systemName: "arrow.uturn.backward")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Reset to default \"FrameFit\" album")
                     }
-                    .buttonStyle(.borderless)
-                    .help("Reset to preset default subfolder")
+                }
+            } else {
+                HStack {
+                    Text("Subfolder")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    TextField("instagram", text: $viewModel.subfolderName)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.subheadline.monospaced())
+                    if viewModel.subfolderName != viewModel.selectedPreset.defaultSubfolder {
+                        Button {
+                            viewModel.resetSubfolderToPresetDefault()
+                        } label: {
+                            Image(systemName: "arrow.uturn.backward")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Reset to preset default subfolder")
+                    }
                 }
             }
 
@@ -561,6 +662,16 @@ struct ContentView: View {
                     Toggle("Skip already exported files", isOn: $viewModel.skipExisting)
                     Toggle("Allow upscaling small photos", isOn: $viewModel.allowUpscaling)
                     Toggle("Include PNG, TIFF, and HEIC files", isOn: $viewModel.includeAllImageFormats)
+
+                    if !viewModel.isPhotosLibrarySource {
+                        HStack {
+                            Text("Photos Album")
+                                .foregroundStyle(.secondary)
+                            TextField("FrameFit", text: $viewModel.photosAlbumName)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        .padding(.top, 2)
+                    }
                 }
                 .font(.caption)
                 .padding(.top, 6)
@@ -599,9 +710,15 @@ struct ContentView: View {
                         viewModel.startExport()
                     } label: {
                         HStack {
-                            Image(systemName: "square.and.arrow.down.on.square")
+                            Image(systemName: viewModel.isPhotosLibrarySource ? "photo.on.rectangle.angled" : "square.and.arrow.down.on.square")
                             if viewModel.photos.isEmpty {
                                 Text("Export All Photos")
+                            } else if viewModel.isPhotosLibrarySource {
+                                if viewModel.activeTargetCount > 1 {
+                                    Text("Save All to Photos (\(viewModel.photos.count) × \(viewModel.activeTargetCount))")
+                                } else {
+                                    Text("Save All to Photos (\(viewModel.photos.count))")
+                                }
                             } else if viewModel.activeTargetCount > 1 {
                                 Text("Export All (\(viewModel.photos.count) × \(viewModel.activeTargetCount) Targets)")
                             } else {
@@ -612,7 +729,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .disabled(viewModel.photos.isEmpty)
+                    .disabled(viewModel.photos.isEmpty || viewModel.isLoadingFromPhotos)
 
                     if !viewModel.photos.isEmpty {
                         HStack(spacing: 6) {
@@ -621,10 +738,18 @@ struct ContentView: View {
                             } label: {
                                 HStack(spacing: 5) {
                                     Image(systemName: viewModel.selectedExportCount > 0 ? "checkmark.circle" : "photo")
-                                    if viewModel.selectedExportCount > 0 {
-                                        Text("Export Selected (\(viewModel.selectedExportCount))")
+                                    if viewModel.isPhotosLibrarySource {
+                                        if viewModel.selectedExportCount > 0 {
+                                            Text("Save Selected (\(viewModel.selectedExportCount))")
+                                        } else {
+                                            Text("Save Current")
+                                        }
                                     } else {
-                                        Text("Export Current")
+                                        if viewModel.selectedExportCount > 0 {
+                                            Text("Export Selected (\(viewModel.selectedExportCount))")
+                                        } else {
+                                            Text("Export Current")
+                                        }
                                     }
                                 }
                                 .frame(maxWidth: .infinity)
@@ -632,9 +757,39 @@ struct ContentView: View {
                             .buttonStyle(.bordered)
                             .controlSize(.regular)
                             .tint(viewModel.selectedExportCount > 0 ? .accentColor : nil)
-                            .help(viewModel.selectedExportCount > 0
-                                  ? "Export \(viewModel.selectedExportCount) selected photo(s) to subfolder"
-                                  : "Export the currently previewed photo to subfolder")
+                            .help(
+                                viewModel.isPhotosLibrarySource
+                                    ? (viewModel.selectedExportCount > 0
+                                        ? "Save \(viewModel.selectedExportCount) selected photo(s) to Apple Photos album \"\(viewModel.effectivePhotosAlbumName)\""
+                                        : "Save currently previewed photo to Apple Photos album \"\(viewModel.effectivePhotosAlbumName)\"")
+                                    : (viewModel.selectedExportCount > 0
+                                        ? "Export \(viewModel.selectedExportCount) selected photo(s) to subfolder"
+                                        : "Export the currently previewed photo to subfolder")
+                            )
+
+                            if viewModel.isPhotosLibrarySource {
+                                Button {
+                                    viewModel.exportSelectedOrCurrentToChosenFolder()
+                                } label: {
+                                    Image(systemName: "folder")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.regular)
+                                .help(viewModel.selectedExportCount > 0
+                                      ? "Export \(viewModel.selectedExportCount) selected photo(s) to a Finder folder…"
+                                      : "Export current photo to a Finder folder…")
+                            } else {
+                                Button {
+                                    viewModel.exportToApplePhotosSelectedOrCurrent()
+                                } label: {
+                                    Image(systemName: "photo.on.rectangle.angled")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.regular)
+                                .help(viewModel.selectedExportCount > 0
+                                      ? "Save \(viewModel.selectedExportCount) selected photo(s) to Apple Photos album \"\(viewModel.effectivePhotosAlbumName)\""
+                                      : "Save current photo to Apple Photos album \"\(viewModel.effectivePhotosAlbumName)\"")
+                            }
 
                             if viewModel.isAirDropAvailable {
                                 Button {
@@ -648,15 +803,50 @@ struct ContentView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.regular)
                                 .help(viewModel.selectedExportCount > 0
-                                      ? "Export \(viewModel.selectedExportCount) selected photo(s) to subfolder and AirDrop"
-                                      : "Export current photo to subfolder and AirDrop to iPhone or Mac")
+                                      ? "Export \(viewModel.selectedExportCount) selected photo(s) and AirDrop"
+                                      : "Export current photo and AirDrop to iPhone or Mac")
                             }
                         }
                     }
                 }
             }
 
-            if let multi = viewModel.lastMultiSummary {
+            if let photosResult = viewModel.lastPhotosSaveResult {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(String(
+                            format: "Saved %d file%@ to Photos in %.2fs",
+                            photosResult.savedCount,
+                            photosResult.savedCount == 1 ? "" : "s",
+                            viewModel.lastPhotosExportDuration
+                        ))
+                        .font(.caption.weight(.medium))
+                        Text("Album: \(photosResult.albumName)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    if viewModel.isAirDropAvailable && !viewModel.lastPhotosExportFileURLs.isEmpty {
+                        Button {
+                            viewModel.airDropLastExport()
+                        } label: {
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                        }
+                        .controlSize(.small)
+                        .help("AirDrop exported files")
+                    }
+                    Button("Photos") {
+                        viewModel.openPhotosApp()
+                    }
+                    .controlSize(.small)
+                    .help("Open Apple Photos")
+                }
+                .padding(8)
+                .background(Color.green.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+            } else if let multi = viewModel.lastMultiSummary {
                 HStack(spacing: 6) {
                     Image(systemName: multi.totalFailedCount == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(multi.totalFailedCount == 0 ? .green : .orange)
@@ -675,6 +865,15 @@ struct ContentView: View {
                             .lineLimit(2)
                     }
                     Spacer()
+                    if !multi.allOutputFileURLs.isEmpty {
+                        Button {
+                            viewModel.saveLastFolderExportToApplePhotos()
+                        } label: {
+                            Image(systemName: "photo.on.rectangle.angled")
+                        }
+                        .controlSize(.small)
+                        .help("Also save exported files to Apple Photos album \"\(viewModel.effectivePhotosAlbumName)\"")
+                    }
                     if viewModel.isAirDropAvailable && !multi.allOutputFileURLs.isEmpty {
                         Button {
                             viewModel.airDropLastExport()
@@ -694,10 +893,18 @@ struct ContentView: View {
             }
 
             if let error = viewModel.errorMessage {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .lineLimit(3)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(4)
+                    if viewModel.photosPermissionDenied {
+                        Button("Open Photos Privacy Settings…") {
+                            viewModel.openPhotosPrivacySettings()
+                        }
+                        .controlSize(.small)
+                    }
+                }
             }
         }
     }
@@ -721,28 +928,46 @@ struct ContentView: View {
 
     private var emptyDropStage: some View {
         VStack(spacing: 16) {
-            Image(systemName: "photo.stack")
-                .font(.system(size: 52, weight: .light))
-                .foregroundStyle(.secondary)
+            if viewModel.isLoadingFromPhotos {
+                ProgressView()
+                    .controlSize(.large)
+                Text("Importing from Apple Photos (\(viewModel.photosImportCompleted)/\(max(1, viewModel.photosImportTotal)))…")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+            } else {
+                Image(systemName: "photo.stack")
+                    .font(.system(size: 52, weight: .light))
+                    .foregroundStyle(.secondary)
 
-            Text("Drop a Folder of JPEGs Here")
-                .font(.title2.weight(.semibold))
-                .foregroundStyle(.white)
+                Text("Drop a Folder or Open from Apple Photos")
+                    .font(.title2.weight(.semibold))
+                    .foregroundStyle(.white)
 
-            Text("FrameFit resizes full-resolution photos in linear light with Lanczos5 resampling,\naccurate sRGB color management, and clean platform borders.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 460)
+                Text("FrameFit resizes full-resolution photos in linear light with Lanczos5 resampling,\naccurate sRGB color management, EXIF framing, and seamless carousel splits.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 480)
 
-            Button {
-                viewModel.openFolderPicker()
-            } label: {
-                Label("Choose Photo Folder…", systemImage: "folder")
+                HStack(spacing: 12) {
+                    Button {
+                        viewModel.openFolderPicker()
+                    } label: {
+                        Label("Choose Photo Folder…", systemImage: "folder")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+
+                    Button {
+                        viewModel.openPhotosPicker(append: false)
+                    } label: {
+                        Label("Open from Apple Photos…", systemImage: "photo.on.rectangle.angled")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                }
+                .padding(.top, 4)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.large)
-            .padding(.top, 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(32)
@@ -1038,10 +1263,30 @@ struct ContentView: View {
                                     .help(isChecked ? "Remove from export selection" : "Add to export selection")
                                 }
                                 .contextMenu {
-                                    Button {
-                                        viewModel.exportSinglePhoto(photo.url)
-                                    } label: {
-                                        Label("Export This Photo", systemImage: "square.and.arrow.down")
+                                    if viewModel.isPhotosLibrarySource {
+                                        Button {
+                                            viewModel.exportSinglePhoto(photo.url)
+                                        } label: {
+                                            Label("Save This Photo to Apple Photos", systemImage: "photo.on.rectangle.angled")
+                                        }
+
+                                        Button {
+                                            viewModel.exportToChosenFolder(onlyFiles: [photo.url])
+                                        } label: {
+                                            Label("Export to Folder…", systemImage: "folder")
+                                        }
+                                    } else {
+                                        Button {
+                                            viewModel.exportSinglePhoto(photo.url)
+                                        } label: {
+                                            Label("Export This Photo", systemImage: "square.and.arrow.down")
+                                        }
+
+                                        Button {
+                                            viewModel.exportToApplePhotosSinglePhoto(photo.url)
+                                        } label: {
+                                            Label("Save to Apple Photos", systemImage: "photo.on.rectangle.angled")
+                                        }
                                     }
 
                                     if viewModel.isAirDropAvailable {
@@ -1069,12 +1314,14 @@ struct ContentView: View {
                                         Label("Select Only This Photo", systemImage: "checkmark.circle.badge.xmark")
                                     }
 
-                                    Divider()
+                                    if !viewModel.isPhotosLibrarySource {
+                                        Divider()
 
-                                    Button {
-                                        viewModel.revealOriginalInFinder(photo.url)
-                                    } label: {
-                                        Label("Reveal Original in Finder", systemImage: "folder")
+                                        Button {
+                                            viewModel.revealOriginalInFinder(photo.url)
+                                        } label: {
+                                            Label("Reveal Original in Finder", systemImage: "folder")
+                                        }
                                     }
                                 }
 
