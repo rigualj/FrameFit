@@ -615,36 +615,49 @@ struct ContentView: View {
                     .disabled(viewModel.photos.isEmpty)
 
                     if !viewModel.photos.isEmpty {
-                        Button {
-                            viewModel.exportSelectedOrCurrent()
-                        } label: {
-                            HStack {
-                                Image(systemName: viewModel.selectedExportCount > 0 ? "checkmark.circle" : "photo")
-                                if viewModel.selectedExportCount > 0 {
-                                    if viewModel.activeTargetCount > 1 {
-                                        Text("Export Selected (\(viewModel.selectedExportCount) × \(viewModel.activeTargetCount) Targets)")
+                        HStack(spacing: 6) {
+                            Button {
+                                viewModel.exportSelectedOrCurrent()
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: viewModel.selectedExportCount > 0 ? "checkmark.circle" : "photo")
+                                    if viewModel.selectedExportCount > 0 {
+                                        Text("Export Selected (\(viewModel.selectedExportCount))")
                                     } else {
-                                        Text("Export Selected (\(viewModel.selectedExportCount) Photo\(viewModel.selectedExportCount == 1 ? "" : "s"))")
-                                    }
-                                } else {
-                                    if viewModel.activeTargetCount > 1 {
-                                        Text("Export Current Photo (× \(viewModel.activeTargetCount) Targets)")
-                                    } else {
-                                        Text("Export Current Photo")
+                                        Text("Export Current")
                                     }
                                 }
+                                .frame(maxWidth: .infinity)
                             }
-                            .frame(maxWidth: .infinity)
+                            .buttonStyle(.bordered)
+                            .controlSize(.regular)
+                            .tint(viewModel.selectedExportCount > 0 ? .accentColor : nil)
+                            .help(viewModel.selectedExportCount > 0
+                                  ? "Export \(viewModel.selectedExportCount) selected photo(s) to subfolder"
+                                  : "Export the currently previewed photo to subfolder")
+
+                            if viewModel.isAirDropAvailable {
+                                Button {
+                                    viewModel.exportAndAirDropSelectedOrCurrent()
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "antenna.radiowaves.left.and.right")
+                                        Text("AirDrop")
+                                    }
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.regular)
+                                .help(viewModel.selectedExportCount > 0
+                                      ? "Export \(viewModel.selectedExportCount) selected photo(s) to subfolder and AirDrop"
+                                      : "Export current photo to subfolder and AirDrop to iPhone or Mac")
+                            }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.regular)
-                        .tint(viewModel.selectedExportCount > 0 ? .accentColor : nil)
                     }
                 }
             }
 
             if let multi = viewModel.lastMultiSummary {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Image(systemName: multi.totalFailedCount == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
                         .foregroundStyle(multi.totalFailedCount == 0 ? .green : .orange)
                     VStack(alignment: .leading, spacing: 1) {
@@ -662,6 +675,15 @@ struct ContentView: View {
                             .lineLimit(2)
                     }
                     Spacer()
+                    if viewModel.isAirDropAvailable && !multi.allOutputFileURLs.isEmpty {
+                        Button {
+                            viewModel.airDropLastExport()
+                        } label: {
+                            Image(systemName: "antenna.radiowaves.left.and.right")
+                        }
+                        .controlSize(.small)
+                        .help("AirDrop exported files")
+                    }
                     Button("Reveal") {
                         viewModel.revealOutputInFinder()
                     }
@@ -1016,6 +1038,14 @@ struct ContentView: View {
                                         viewModel.exportSinglePhoto(photo.url)
                                     } label: {
                                         Label("Export This Photo", systemImage: "square.and.arrow.down")
+                                    }
+
+                                    if viewModel.isAirDropAvailable {
+                                        Button {
+                                            viewModel.exportAndAirDropSinglePhoto(photo.url)
+                                        } label: {
+                                            Label("Export & AirDrop…", systemImage: "antenna.radiowaves.left.and.right")
+                                        }
                                     }
 
                                     Divider()

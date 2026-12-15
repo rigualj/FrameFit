@@ -44,6 +44,14 @@ struct FrameFitApp: App {
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(viewModel.photos.isEmpty || viewModel.isExporting)
 
+                if viewModel.isAirDropAvailable {
+                    Button(viewModel.selectedExportCount > 0 ? "Export & AirDrop Selected…" : "Export & AirDrop Current…") {
+                        viewModel.exportAndAirDropSelectedOrCurrent()
+                    }
+                    .keyboardShortcut("e", modifiers: [.command, .option])
+                    .disabled(viewModel.photos.isEmpty || viewModel.isExporting)
+                }
+
                 Button("Reveal Output in Finder") {
                     viewModel.revealOutputInFinder()
                 }

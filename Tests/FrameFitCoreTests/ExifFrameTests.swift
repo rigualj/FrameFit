@@ -489,4 +489,41 @@ struct ExifFrameTests {
         let rightSample = try samplePixel(at: rightRes.outputURLs[1], x: 1340, y: 900)
         #expect(rightSample.1 > 170 && rightSample.0 < 70) // Green far-right band visible on Slide 2!
     }
+
+    @Test("MultiBatchSummary collects ordered output URLs for AirDrop including split slides and skipped files")
+    func multiBatchSummaryCollectsOutputURLsForAirDrop() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FrameFitAirDropListTest-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let bytes = Data(repeating: 150, count: 1600 * 1200 * 4)
+        let cg = CGImage(
+            width: 1600, height: 1200, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: 1600 * 4,
+            space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+            provider: CGDataProvider(data: bytes as CFData)!, decode: nil, shouldInterpolate: false, intent: .defaultIntent
+        )!
+
+        let srcURL = tempDir.appendingPathComponent("hero.jpg")
+        let dest = CGImageDestinationCreateWithURL(srcURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
+        CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+        #expect(CGImageDestinationFinalize(dest))
+
+        let batch = BatchProcessor()
+        var cfg = ExportConfig.from(preset: .instagramCarousel4x5)
+        cfg.carouselSplit = CarouselSplitConfig(slideCount: .twoSlides, fit: .fillEdgeToEdge)
+        let spec = MultiTargetSpec(preset: .instagramCarousel4x5, config: cfg)
+
+        let firstRun = try await batch.processFolderMultiTarget(at: tempDir, targets: [spec], onlyFiles: [srcURL])
+        #expect(firstRun.exportedFileURLs.map(\.lastPathComponent) == ["hero_01.jpg", "hero_02.jpg"])
+        #expect(firstRun.allOutputFileURLs.map(\.lastPathComponent) == ["hero_01.jpg", "hero_02.jpg"])
+
+        // When skipExisting is enabled, allOutputFileURLs still provides the existing files to AirDrop
+        cfg.skipExisting = true
+        let skipSpec = MultiTargetSpec(preset: .instagramCarousel4x5, config: cfg)
+        let secondRun = try await batch.processFolderMultiTarget(at: tempDir, targets: [skipSpec], onlyFiles: [srcURL])
+        #expect(secondRun.exportedFileURLs.isEmpty)
+        #expect(secondRun.allOutputFileURLs.map(\.lastPathComponent) == ["hero_01.jpg", "hero_02.jpg"])
+    }
 }

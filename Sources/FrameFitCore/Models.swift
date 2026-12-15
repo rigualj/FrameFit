@@ -702,6 +702,10 @@ public struct BatchSummary: Sendable {
     public var skippedCount: Int { results.filter(\.skipped).count }
     public var failedCount: Int { failures.count }
     public var borderedCount: Int { results.filter { !$0.skipped && $0.layout.hasBorders }.count }
+    /// Ordered URLs of all newly exported output files (including split slide files).
+    public var exportedFileURLs: [URL] { results.filter { !$0.skipped }.flatMap(\.outputURLs) }
+    /// Ordered URLs of all output files represented by this batch (including existing files when `skipExisting` is on).
+    public var allOutputFileURLs: [URL] { results.flatMap(\.outputURLs) }
 }
 
 /// Progress update emitted as files complete during a batch run.
@@ -747,6 +751,8 @@ public struct MultiBatchSummary: Sendable {
     public var totalExportedFiles: Int { targets.reduce(0) { $0 + $1.summary.exportedFileCount } }
     public var totalFailedCount: Int { targets.reduce(0) { $0 + $1.summary.failedCount } }
     public var outputFolders: [URL] { targets.map(\.summary.outputFolder) }
+    public var exportedFileURLs: [URL] { targets.flatMap { $0.summary.exportedFileURLs } }
+    public var allOutputFileURLs: [URL] { targets.flatMap { $0.summary.allOutputFileURLs } }
 }
 
 public enum FrameFitError: Error, LocalizedError, Sendable {
