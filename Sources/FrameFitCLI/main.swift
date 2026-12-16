@@ -17,7 +17,7 @@ struct FrameFitCLI {
         }
 
         if args.first == "--version" || args.first == "-v" {
-            print("framefit 1.2.1")
+            print("framefit 1.3.0")
             return
         }
 
