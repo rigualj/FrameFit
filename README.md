@@ -32,7 +32,8 @@
   7. **TPDF Dithering & Privacy-Aware Metadata** — Eliminates 8-bit sky banding and strips GPS/camera EXIF by default while keeping Copyright & Artist tags.
 - **EXIF & Caption Frames** — Toggle a **Blurred Photo** ambient backdrop or **Solid Gallery Mat** (`White`, `Gallery Cream`, `Charcoal`, `Black`, or custom color) overlaying normalized camera brand/model, optional lens, shot exposure (`mm`, `f/`, shutter, `ISO`), and an optional custom handle/caption (`@yourhandle`), with automatic light/dark contrast.
 - **Seamless Carousel Split + Interactive Drag Reframing** — Slice wide 3:2 or panoramic photos across **2 or 3** seamless slides (`_01`, `_02`, `_03`) with live cut guides and direct drag-to-reframe (automatically vertical or horizontal) remembered per photo.
-- **Single, Selective & Multi-Target Export + Built-In AirDrop** — Export an entire folder across multiple platforms in one click, or `⌘-Click` / check / right-click individual photos to **Export & AirDrop** straight to your iPhone.
+- **Apple Photos Round-Trip** — Pick one or many photos straight from your native Apple Photos library (including Albums, Favorites, HEIC/JPEG, and iCloud Photos) with full EXIF intact, then save single exports, 2/3-slide carousel slices (in exact swipe order), or batches straight back into a dedicated **`FrameFit`** album (or custom album) in Apple Photos—syncing automatically to your iPhone via iCloud Photos.
+- **Single, Selective & Multi-Target Export + Built-In AirDrop** — Export an entire folder across multiple platforms in one click, or `⌘-Click` / check / right-click individual photos to **Export & AirDrop** straight to your iPhone or **Save to Apple Photos**.
 - **Lightroom-Style Filmstrip Navigation** — Use `←` / `→` arrow keys (`⇧+←/→` to extend selection, `Esc`/`Return` to leave text fields) to browse your shoot smoothly.
 
 ---

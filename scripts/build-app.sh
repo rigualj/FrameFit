@@ -77,6 +77,10 @@ cat > "$CONTENTS_DIR/Info.plist" << EOF
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>FrameFit saves your resized, framed, and carousel-sliced photos into a FrameFit album in Apple Photos.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>FrameFit adds your exported photos and carousel slides to Apple Photos.</string>
     <key>CFBundleDocumentTypes</key>
     <array>
         <dict>
@@ -88,6 +92,9 @@ cat > "$CONTENTS_DIR/Info.plist" << EOF
             <array>
                 <string>public.folder</string>
                 <string>public.jpeg</string>
+                <string>public.heic</string>
+                <string>public.png</string>
+                <string>public.tiff</string>
             </array>
         </dict>
     </array>
