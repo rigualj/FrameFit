@@ -373,6 +373,32 @@ struct ContentView: View {
                 }
             }
 
+            // Toggle for Social / Editorial Composition Grid Overlay
+            VStack(alignment: .leading, spacing: 6) {
+                Toggle(isOn: $viewModel.compositionGridEnabled) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Composition Grid Overlay")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Bake 3×3 rule-of-thirds, Golden Ratio, or crosshair lines onto the photo")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+
+                if viewModel.compositionGridEnabled {
+                    compositionGridControls
+                        .padding(.top, 4)
+                }
+            }
+            .padding(10)
+            .background(
+                viewModel.compositionGridEnabled
+                    ? Color.accentColor.opacity(0.10)
+                    : Color.primary.opacity(0.04),
+                in: RoundedRectangle(cornerRadius: 8)
+            )
+
             // Prominent toggle for the EXIF & Caption Frame (Blurred Photo OR Solid Gallery Mat)
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(isOn: $viewModel.exifFrameEnabled) {
@@ -399,6 +425,79 @@ struct ContentView: View {
             } else {
                 solidBorderControls
             }
+        }
+    }
+
+    private var compositionGridControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Grid Style")
+                    .font(.caption)
+                Picker("Grid Style", selection: $viewModel.compositionGridPattern) {
+                    ForEach(CompositionGridPattern.allCases) { pattern in
+                        Text(pattern.displayName).tag(pattern)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+            }
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Line Weight")
+                        .font(.caption)
+                    Picker("Line Weight", selection: $viewModel.compositionGridThickness) {
+                        ForEach(CompositionGridThickness.allCases) { weight in
+                            Text(weight.displayName).tag(weight)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Line Color")
+                    .font(.caption)
+                Picker("Line Color", selection: $viewModel.compositionGridColor) {
+                    ForEach(CompositionGridColor.allCases) { color in
+                        Text(color.displayName).tag(color)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text("Line Opacity")
+                        .font(.caption)
+                    Spacer()
+                    Text("\(Int(round(viewModel.compositionGridOpacity * 100)))%")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Slider(value: $viewModel.compositionGridOpacity, in: 0.15...1.0, step: 0.05)
+            }
+
+            if viewModel.carouselSplitCount.isEnabled {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Carousel Slice Placement")
+                        .font(.caption)
+                    Picker("Slice Placement", selection: $viewModel.compositionGridSlicePlacement) {
+                        Text("Each Slide").tag(CompositionGridSlicePlacement.perSlide)
+                        Text("Full Panorama").tag(CompositionGridSlicePlacement.fullPanorama)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 5) {
+                Toggle("Subtle Contrast Shadow (bright sky legibility)", isOn: $viewModel.compositionGridSubtleShadow)
+                Toggle("Camera Viewfinder Brackets & Focus Ring", isOn: $viewModel.compositionGridViewfinderAccents)
+            }
+            .font(.caption)
         }
     }
 
@@ -1051,6 +1150,15 @@ struct ContentView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(Color.green.opacity(0.14), in: Capsule())
+                }
+
+                if viewModel.compositionGridEnabled {
+                    Label(viewModel.compositionGridPattern.displayName, systemImage: "grid")
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.12), in: Capsule())
                 }
             }
 

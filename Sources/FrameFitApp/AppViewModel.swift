@@ -41,6 +41,7 @@ private struct PersistedPreferences: Codable {
     var skipExisting: Bool
     var includeAllImageFormats: Bool
     var photosAlbumName: String?
+    var compositionGrid: CompositionGridStyle?
 }
 
 @MainActor
@@ -143,6 +144,32 @@ final class AppViewModel {
         didSet { savePreferences(); schedulePreviewRefresh() }
     }
     var exifTextAppearance: ExifFrameTextAppearance = .auto {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+
+    // Composition Grid Overlay
+    var compositionGridEnabled: Bool = false {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var compositionGridPattern: CompositionGridPattern = .ruleOfThirds {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var compositionGridThickness: CompositionGridThickness = .fine {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var compositionGridColor: CompositionGridColor = .white {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var compositionGridOpacity: Double = 0.72 {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var compositionGridSubtleShadow: Bool = true {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var compositionGridViewfinderAccents: Bool = false {
+        didSet { savePreferences(); schedulePreviewRefresh() }
+    }
+    var compositionGridSlicePlacement: CompositionGridSlicePlacement = .perSlide {
         didSet { savePreferences(); schedulePreviewRefresh() }
     }
 
@@ -269,6 +296,16 @@ final class AppViewModel {
         if let savedAlbum = prefs.photosAlbumName {
             photosAlbumName = savedAlbum
         }
+        if let savedGrid = prefs.compositionGrid {
+            compositionGridEnabled = savedGrid.isEnabled
+            compositionGridPattern = savedGrid.pattern
+            compositionGridThickness = savedGrid.thickness
+            compositionGridColor = savedGrid.color
+            compositionGridOpacity = savedGrid.opacity
+            compositionGridSubtleShadow = savedGrid.subtleShadow
+            compositionGridViewfinderAccents = savedGrid.showViewfinderAccents
+            compositionGridSlicePlacement = savedGrid.slicePlacement
+        }
     }
 
     private func savePreferences() {
@@ -299,7 +336,8 @@ final class AppViewModel {
             allowUpscaling: allowUpscaling,
             skipExisting: skipExisting,
             includeAllImageFormats: includeAllImageFormats,
-            photosAlbumName: photosAlbumName
+            photosAlbumName: photosAlbumName,
+            compositionGrid: currentCompositionGridStyle
         )
         if let data = try? JSONEncoder().encode(prefs) {
             UserDefaults.standard.set(data, forKey: Self.prefsKey)
@@ -497,6 +535,19 @@ final class AppViewModel {
         schedulePreviewRefresh(immediate: true)
     }
 
+    var currentCompositionGridStyle: CompositionGridStyle {
+        CompositionGridStyle(
+            isEnabled: compositionGridEnabled,
+            pattern: compositionGridPattern,
+            thickness: compositionGridThickness,
+            color: compositionGridColor,
+            opacity: compositionGridOpacity,
+            subtleShadow: compositionGridSubtleShadow,
+            showViewfinderAccents: compositionGridViewfinderAccents,
+            slicePlacement: compositionGridSlicePlacement
+        )
+    }
+
     func config(for preset: PlatformPreset, subfolderOverride: String? = nil, cropPan: CropPanOffset = .zero) -> ExportConfig {
         ExportConfig(
             fitMode: preset.fitMode,
@@ -515,6 +566,7 @@ final class AppViewModel {
                 dropShadow: exifDropShadow,
                 textAppearance: exifTextAppearance
             ),
+            compositionGrid: currentCompositionGridStyle,
             carouselSplit: CarouselSplitConfig(
                 slideCount: carouselSplitCount,
                 fit: carouselSplitFit,

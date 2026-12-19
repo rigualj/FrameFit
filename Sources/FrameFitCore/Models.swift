@@ -428,6 +428,175 @@ public struct CarouselSplitConfig: Sendable, Codable, Equatable, Hashable {
     public static let off = CarouselSplitConfig(slideCount: .off)
 }
 
+/// Composition grid line pattern overlaid directly onto the photo area.
+public enum CompositionGridPattern: String, Sendable, Codable, CaseIterable, Identifiable, Hashable {
+    case ruleOfThirds = "thirds"
+    case goldenRatio = "golden"
+    case centerCross = "center"
+    case grid4x4 = "4x4"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .ruleOfThirds: return "3×3 Thirds"
+        case .goldenRatio: return "Golden (Phi)"
+        case .centerCross: return "2×2 Center"
+        case .grid4x4: return "4×4 Grid"
+        }
+    }
+
+    /// Normalized fractional positions (`0 < p < 1`) along each axis where grid lines are drawn.
+    public var normalizedDivisions: [Double] {
+        switch self {
+        case .ruleOfThirds:
+            return [1.0 / 3.0, 2.0 / 3.0]
+        case .goldenRatio:
+            return [0.381966, 0.618034]
+        case .centerCross:
+            return [0.5]
+        case .grid4x4:
+            return [0.25, 0.5, 0.75]
+        }
+    }
+
+    public static func parse(_ string: String) -> CompositionGridPattern? {
+        switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "thirds", "3x3", "rule-of-thirds", "ruleofthirds", "ig", "social":
+            return .ruleOfThirds
+        case "golden", "phi", "golden-ratio", "goldenratio":
+            return .goldenRatio
+        case "center", "2x2", "cross", "crosshair":
+            return .centerCross
+        case "4x4", "fine", "quad":
+            return .grid4x4
+        default:
+            return nil
+        }
+    }
+}
+
+/// Relative stroke weight for composition grid lines, scaled proportionally to output resolution.
+public enum CompositionGridThickness: String, Sendable, Codable, CaseIterable, Identifiable, Hashable {
+    case hairline = "hairline"
+    case fine = "fine"
+    case medium = "medium"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .hairline: return "Hairline"
+        case .fine: return "Fine"
+        case .medium: return "Medium"
+        }
+    }
+
+    /// Stroke width factor relative to the reference short edge.
+    public var widthFactor: Double {
+        switch self {
+        case .hairline: return 0.00085
+        case .fine: return 0.00145
+        case .medium: return 0.00235
+        }
+    }
+
+    public static func parse(_ string: String) -> CompositionGridThickness? {
+        switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "hairline", "thin", "ultra-thin": return .hairline
+        case "fine", "normal", "default", "regular": return .fine
+        case "medium", "bold", "thick": return .medium
+        default: return nil
+        }
+    }
+}
+
+/// Stroke color for the composition grid overlay.
+public enum CompositionGridColor: String, Sendable, Codable, CaseIterable, Identifiable, Hashable {
+    case white = "white"
+    case black = "black"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .white: return "White"
+        case .black: return "Black"
+        }
+    }
+
+    public static func parse(_ string: String) -> CompositionGridColor? {
+        switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "white", "light": return .white
+        case "black", "dark": return .black
+        default: return nil
+        }
+    }
+}
+
+/// Controls whether composition grid lines span the entire multi-slide strip (before slicing)
+/// or repeat cleanly inside each individual slide (after slicing).
+public enum CompositionGridSlicePlacement: String, Sendable, Codable, CaseIterable, Identifiable, Hashable {
+    case perSlide = "per-slide"
+    case fullPanorama = "panorama"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .perSlide: return "Each Slide (After Slice)"
+        case .fullPanorama: return "Full Panorama (Before Slice)"
+        }
+    }
+
+    public static func parse(_ string: String) -> CompositionGridSlicePlacement? {
+        switch string.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "per-slide", "slide", "after", "each": return .perSlide
+        case "panorama", "pano", "full", "before", "whole": return .fullPanorama
+        default: return nil
+        }
+    }
+}
+
+/// Toggleable social/editorial composition grid overlay baked into the exported photo area.
+public struct CompositionGridStyle: Sendable, Codable, Equatable, Hashable {
+    public var isEnabled: Bool
+    public var pattern: CompositionGridPattern
+    public var thickness: CompositionGridThickness
+    public var color: CompositionGridColor
+    /// Line opacity (`0.15 ... 1.00`). Default `0.72` gives a clean editorial sheen.
+    public var opacity: Double
+    /// Draws a subtle contrasting hairline drop shadow behind grid lines for bright-sky legibility.
+    public var subtleShadow: Bool
+    /// Optional subtle camera viewfinder corner brackets and focus reticle.
+    public var showViewfinderAccents: Bool
+    /// Placement relative to Seamless Carousel Split (ignored on single-photo exports).
+    public var slicePlacement: CompositionGridSlicePlacement
+
+    public init(
+        isEnabled: Bool = false,
+        pattern: CompositionGridPattern = .ruleOfThirds,
+        thickness: CompositionGridThickness = .fine,
+        color: CompositionGridColor = .white,
+        opacity: Double = 0.72,
+        subtleShadow: Bool = true,
+        showViewfinderAccents: Bool = false,
+        slicePlacement: CompositionGridSlicePlacement = .perSlide
+    ) {
+        self.isEnabled = isEnabled
+        self.pattern = pattern
+        self.thickness = thickness
+        self.color = color
+        self.opacity = min(max(opacity, 0.15), 1.0)
+        self.subtleShadow = subtleShadow
+        self.showViewfinderAccents = showViewfinderAccents
+        self.slicePlacement = slicePlacement
+    }
+
+    public static let disabled = CompositionGridStyle(isEnabled: false)
+    public static let ruleOfThirds = CompositionGridStyle(isEnabled: true, pattern: .ruleOfThirds)
+}
+
 /// Normalized camera, lens, and exposure data extracted from source EXIF/TIFF metadata.
 public struct ExifShotInfo: Sendable, Equatable {
     public let brand: String?
@@ -483,6 +652,8 @@ public struct ExportConfig: Sendable, Codable, Equatable {
     public var galleryMarginPercent: Double
     /// Toggleable blurred or solid gallery frame with camera, lens, EXIF, and custom caption overlay.
     public var exifFrame: ExifFrameStyle
+    /// Optional social/editorial composition grid overlay drawn cleanly inside the photo bounds.
+    public var compositionGrid: CompositionGridStyle
     /// Optional seamless multi-slide carousel slicer (2 or 3 slides).
     public var carouselSplit: CarouselSplitConfig
     /// Output encoding format & chroma subsampling mode. Default is 4:4:4 full-chroma JPEG.
@@ -506,6 +677,7 @@ public struct ExportConfig: Sendable, Codable, Equatable {
         borderColor: BorderColor = .pureWhite,
         galleryMarginPercent: Double = 0.0,
         exifFrame: ExifFrameStyle = .disabled,
+        compositionGrid: CompositionGridStyle = .disabled,
         carouselSplit: CarouselSplitConfig = .off,
         outputFormat: OutputFormat = .jpegFullChroma,
         jpegQuality: Double = 0.92,
@@ -522,6 +694,7 @@ public struct ExportConfig: Sendable, Codable, Equatable {
         self.borderColor = borderColor
         self.galleryMarginPercent = min(max(galleryMarginPercent, 0.0), 0.25)
         self.exifFrame = exifFrame
+        self.compositionGrid = compositionGrid
         self.carouselSplit = carouselSplit
         self.outputFormat = outputFormat
         self.jpegQuality = min(max(jpegQuality, 0.50), 1.0)

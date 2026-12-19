@@ -329,7 +329,7 @@ public final class ImageProcessor: Sendable {
         }
 
         // 7. Quantize to 8-bit sRGB with subtle TPDF dithering + composite on solid border or EXIF frame
-        let finalCGImage: CGImage
+        let compositedCGImage: CGImage
         if config.exifFrame.isEnabled {
             let foregroundOnlyLayout = LayoutPlan(
                 sourceWidth: renderLayout.sourceWidth,
@@ -351,7 +351,7 @@ public final class ImageProcessor: Sendable {
                 colorSpace: targetOutputSpace
             )
             let shotInfo = ExifExtractor.extract(from: sourceProperties)
-            finalCGImage = try ExifFrameRenderer.render(
+            compositedCGImage = try ExifFrameRenderer.render(
                 foregroundImage: sharpForeground,
                 layout: renderLayout,
                 shotInfo: shotInfo,
@@ -360,12 +360,26 @@ public final class ImageProcessor: Sendable {
                 colorSpace: targetOutputSpace
             )
         } else {
-            finalCGImage = try buildFinalCGImage(
+            compositedCGImage = try buildFinalCGImage(
                 from: perceptualFloat,
                 layout: renderLayout,
                 borderColor: config.borderColor,
                 colorSpace: targetOutputSpace
             )
+        }
+
+        // 8. Optional composition grid overlay (clipped cleanly to photo area & rounded corners)
+        let finalCGImage: CGImage
+        if config.compositionGrid.isEnabled {
+            finalCGImage = try CompositionGridRenderer.render(
+                onto: compositedCGImage,
+                layout: renderLayout,
+                style: config.compositionGrid,
+                exifFrame: config.exifFrame,
+                colorSpace: targetOutputSpace
+            )
+        } else {
+            finalCGImage = compositedCGImage
         }
 
         return RenderedOutput(

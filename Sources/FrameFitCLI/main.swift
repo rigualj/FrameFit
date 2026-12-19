@@ -69,6 +69,7 @@ struct FrameFitCLI {
         var borderColor = BorderColor.pureWhite
         var marginPercent: Double?
         var exifFrame = ExifFrameStyle.disabled
+        var compositionGrid = CompositionGridStyle.disabled
         var carouselSplit = CarouselSplitConfig.off
         var outputFormat: OutputFormat?
         var qualityPercent: Double?
@@ -250,6 +251,68 @@ struct FrameFitCLI {
                     carouselSplit.slideCount = .twoSlides
                 }
 
+            case "--grid":
+                if i + 1 < args.count, !args[i + 1].hasPrefix("-"),
+                   let parsedPattern = CompositionGridPattern.parse(args[i + 1]) {
+                    i += 1
+                    compositionGrid.isEnabled = true
+                    compositionGrid.pattern = parsedPattern
+                } else {
+                    compositionGrid.isEnabled = true
+                }
+
+            case "--grid-pattern":
+                let val = try nextValue(for: arg)
+                guard let pattern = CompositionGridPattern.parse(val) else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Use thirds (3x3), golden, center (2x2), or 4x4.")
+                }
+                compositionGrid.isEnabled = true
+                compositionGrid.pattern = pattern
+
+            case "--grid-weight", "--grid-thickness":
+                let val = try nextValue(for: arg)
+                guard let weight = CompositionGridThickness.parse(val) else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Use hairline, fine, or medium.")
+                }
+                compositionGrid.isEnabled = true
+                compositionGrid.thickness = weight
+
+            case "--grid-color":
+                let val = try nextValue(for: arg)
+                guard let color = CompositionGridColor.parse(val) else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Use white or black.")
+                }
+                compositionGrid.isEnabled = true
+                compositionGrid.color = color
+
+            case "--grid-opacity":
+                let val = try nextValue(for: arg)
+                guard let num = Double(val) else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Expected 15–100 or 0.15–1.0.")
+                }
+                let normalized = num > 1.0 ? num / 100.0 : num
+                guard normalized >= 0.15 && normalized <= 1.0 else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Expected 15–100 or 0.15–1.0.")
+                }
+                compositionGrid.isEnabled = true
+                compositionGrid.opacity = normalized
+
+            case "--grid-no-shadow":
+                compositionGrid.isEnabled = true
+                compositionGrid.subtleShadow = false
+
+            case "--grid-viewfinder":
+                compositionGrid.isEnabled = true
+                compositionGrid.showViewfinderAccents = true
+
+            case "--grid-placement":
+                let val = try nextValue(for: arg)
+                guard let placement = CompositionGridSlicePlacement.parse(val) else {
+                    throw CLIError.invalidValue(arg, "'\(val)'. Use per-slide or panorama.")
+                }
+                compositionGrid.isEnabled = true
+                compositionGrid.slicePlacement = placement
+
             case "--copyright":
                 copyrightOverride = try nextValue(for: arg)
 
@@ -317,6 +380,7 @@ struct FrameFitCLI {
             config.borderColor = borderColor
             if let marginPercent { config.galleryMarginPercent = marginPercent }
             config.exifFrame = exifFrame
+            config.compositionGrid = compositionGrid
             config.carouselSplit = carouselSplit
             if let outputFormat { config.outputFormat = outputFormat }
             if let qualityPercent { config.jpegQuality = qualityPercent }
@@ -357,6 +421,11 @@ struct FrameFitCLI {
                 print("  Output : \(outputFolder.path)")
                 if target.config.carouselSplit.isEnabled {
                     print("  Split  : \(target.config.carouselSplit.slideCount.displayName) seamless (\(target.config.carouselSplit.fit.displayName))")
+                }
+                if target.config.compositionGrid.isEnabled {
+                    let g = target.config.compositionGrid
+                    let sliceNote = target.config.carouselSplit.isEnabled ? " · \(g.slicePlacement.displayName)" : ""
+                    print("  Grid   : \(g.pattern.displayName) · \(g.color.displayName) \(g.thickness.displayName) (\(Int(round(g.opacity * 100)))%)\(sliceNote)")
                 }
                 if target.config.exifFrame.isEnabled {
                     let backdropName = target.config.exifFrame.backdrop == .blurredPhoto
@@ -526,6 +595,15 @@ struct FrameFitCLI {
               --split <2|3>          Slice wide/panoramic photos across 2 or 3 seamless carousel slides
               --split-fit <fill|fit> Full-bleed edge-to-edge (fill, default) or uncropped (fit)
               --split-offset <val>   Reframe full-bleed crop from -1.0 (top/left) to 1.0 (bottom/right)
+
+        COMPOSITION GRID OVERLAY:
+              --grid [pattern]       Overlay composition grid: thirds (default 3x3), golden, center, 4x4
+              --grid-weight <size>   Line weight: hairline, fine (default), or medium
+              --grid-color <color>   Line color: white (default) or black
+              --grid-opacity <val>   Opacity 15–100 (default: 72)
+              --grid-no-shadow       Disable subtle contrast shadow behind grid lines
+              --grid-viewfinder      Add subtle camera viewfinder corner brackets & focus ring
+              --grid-placement <m>   With --split: per-slide (after slice) or panorama (before slice)
 
         OUTPUT & QUALITY:
           -f, --format <fmt>         Output format: jpeg-444 (default, full chroma), jpeg, or png
